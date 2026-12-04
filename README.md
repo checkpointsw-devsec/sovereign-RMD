@@ -1,5 +1,5 @@
 # sovereign-RMD
-
+(view in html: LINK)
 Guides: [Administrator guide](docs/admin-guide.md) (install and prepare the portal) · [Deployment team guide](docs/deployment-guide.md) (use the portal and deploy gateways). This README is the full technical reference.
 
 Gateway Access is a second, independent way to reach gateways. Each gateway keeps an outbound SSH tunnel to a relay. Authorized staff select a gateway in Chrome, Edge or Firefox and open its HTTPS web UI or an interactive SSH terminal through the portal. Browser SSH uses the gateway's Linux account and verifies the gateway's SSH host key. The portal runs on **Linux as a Docker container**.
