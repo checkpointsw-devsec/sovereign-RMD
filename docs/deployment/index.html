@@ -1,0 +1,985 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Gateway Access deployment team guide: sign-in, gateway access, deployment checklists, enrollment bundles, tunnel services, revocation, and troubleshooting.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f7f8f6">
+<title>Gateway Access — Deployment Team Guide</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%2317694e'/%3E%3Cpath d='M11 8h19v24H11zM5 19h15m-4-4 4 4-4 4' fill='none' stroke='%23e5f1e9' stroke-width='2'/%3E%3C/svg%3E">
+<script>try{var savedTheme=localStorage.getItem('gateway-docs-theme');document.documentElement.dataset.theme=savedTheme==='dark'||savedTheme==='light'?savedTheme:matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';}catch(e){}</script>
+<style>
+/* Gateway Access — self-contained documentation theme. */
+:root {
+  color-scheme: light;
+  --page: #f7f8f6;
+  --paper: #ffffff;
+  --paper-soft: #eef2ed;
+  --ink: #1c2926;
+  --muted: #65726c;
+  --faint: #7a867f;
+  --line: #dce3db;
+  --line-soft: #e9ede7;
+  --accent: #17694e;
+  --accent-hover: #0e4e39;
+  --accent-soft: #e5f1e9;
+  --code-bg: #14251f;
+  --code-head: #1b2e26;
+  --code-text: #e1eee6;
+  --code-border: #2b4137;
+  --inline-bg: #edf2eb;
+  --shadow: 0 16px 48px rgb(22 46 33 / 8%);
+  --header-bg: rgb(247 248 246 / 94%);
+  --radius: 12px;
+  --sans: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+  --mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+}
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #121b17;
+  --paper: #18251e;
+  --paper-soft: #1d2c23;
+  --ink: #e6eee6;
+  --muted: #acbaae;
+  --faint: #8e9e91;
+  --line: #334639;
+  --line-soft: #28382e;
+  --accent: #9bd6af;
+  --accent-hover: #b8ecc6;
+  --accent-soft: #243f2e;
+  --code-bg: #0c1511;
+  --code-head: #15241b;
+  --code-text: #e2eee3;
+  --code-border: #304337;
+  --inline-bg: #26392b;
+  --shadow: 0 16px 48px rgb(0 0 0 / 20%);
+  --header-bg: rgb(18 27 23 / 94%);
+}
+*, *::before, *::after { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 106px; }
+body { margin: 0; background: var(--page); color: var(--ink); font-family: var(--sans); font-size: 15px; line-height: 1.75; -webkit-font-smoothing: antialiased; }
+button, input { font: inherit; }
+button, a { -webkit-tap-highlight-color: transparent; }
+button { cursor: pointer; }
+a { color: var(--accent); text-underline-offset: 3px; text-decoration-thickness: 1px; }
+a:hover { color: var(--accent-hover); }
+button:focus-visible, a:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+button:disabled { cursor: default; }
+button, input { color: inherit; }
+[hidden] { display: none !important; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+.skip-link { position: fixed; top: -80px; left: 20px; z-index: 100; padding: 12px 20px; border-radius: 8px; background: var(--accent); color: var(--page); }
+.skip-link:focus { top: 12px; color: var(--page); }
+.enhancement { display: none !important; }
+.js-ready .enhancement { display: inline-flex !important; }
+.icon { width: 20px; height: 20px; display: block; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+.topbar { position: sticky; top: 0; z-index: 30; height: 76px; background: var(--header-bg); border-bottom: 1px solid var(--line); backdrop-filter: blur(16px); }
+.topbar-inner { height: 100%; max-width: 1640px; padding: 0 40px; margin: 0 auto; display: flex; align-items: center; gap: 28px; }
+.brand { display: inline-flex; align-items: center; gap: 12px; color: var(--ink); text-decoration: none; white-space: nowrap; font-size: 17px; font-weight: 720; letter-spacing: -.5px; }
+.brand:hover { color: var(--ink); }
+.brand-mark { width: 34px; height: 36px; display: grid; place-items: center; color: var(--accent); }
+.brand-mark svg { width: 34px; height: 36px; }
+.topbar-divider { height: 22px; width: 1px; background: var(--line); margin-left: 8px; }
+.header-label { color: var(--muted); font-size: 13px; }
+.header-actions { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+.header-download { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); text-decoration: none; font-size: 12px; font-weight: 600; padding: 8px 11px; border-radius: 7px; }
+.header-download:hover { background: var(--paper-soft); }
+.header-download .icon { width: 16px; height: 16px; }
+.icon-button { display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--muted); }
+.icon-button:hover { background: var(--paper-soft); color: var(--ink); }
+.theme-moon { display: block; }.theme-sun { display: none; }
+[data-theme="dark"] .theme-moon { display: none; } [data-theme="dark"] .theme-sun { display: block; }
+.reading-track { position: absolute; bottom: -1px; left: 0; width: 100%; height: 2px; pointer-events: none; }
+#reading-progress { display: block; width: 0; height: 100%; background: var(--accent); }
+.page-layout { max-width: 1640px; display: grid; grid-template-columns: 232px minmax(0, 900px) 174px; column-gap: 48px; margin: 0 auto; padding: 0 40px; align-items: start; }
+.sidebar { position: sticky; top: 76px; height: calc(100dvh - 76px); display: flex; flex-direction: column; padding: 34px 0 22px; min-width: 0; }
+.search-launch { width: 100%; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--muted); font-size: 12px; text-align: left; box-shadow: 0 2px 3px rgb(22 46 33 / 2%); }
+.search-launch:hover { border-color: var(--accent); }
+.search-launch .icon { width: 16px; height: 16px; }
+kbd { font-family: var(--mono); font-size: 10px; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; white-space: nowrap; line-height: 21px; }
+.search-launch kbd { margin-left: auto; }
+.sidebar-caption { margin: 31px 12px 11px; color: var(--faint); font-size: 10px; letter-spacing: 1.6px; font-weight: 700; }
+.toc-scroll { overflow-y: auto; min-height: 0; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.toc { list-style: none; padding: 0; margin: 0; }
+.toc li { margin: 3px 0; }
+.toc-link { display: flex; align-items: baseline; gap: 11px; padding: 8px 11px; border: 1px solid transparent; border-radius: 7px; color: var(--muted); font-size: 12px; font-weight: 540; line-height: 1.55; text-decoration: none; }
+.toc-link:hover { background: var(--paper-soft); color: var(--ink); }
+.toc-link.is-active { color: var(--accent); background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 10%, transparent); font-weight: 700; }
+.toc-number { color: var(--faint); font-family: var(--mono); font-size: 10px; min-width: 15px; }
+.is-active .toc-number { color: var(--accent); }
+.sidebar-footer { margin-top: auto; padding: 23px 12px 0; }
+.reference-label { display: flex; gap: 7px; align-items: center; color: var(--muted); font-size: 11px; }
+.reference-label::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); opacity: .8; }
+.sidebar-footer p { margin: 5px 0 0; color: var(--faint); font-size: 11px; }
+.main-column { min-width: 0; padding: 32px 0 0; }
+.breadcrumb { color: var(--faint); display: flex; gap: 10px; align-items: center; font-size: 11px; margin-bottom: 38px; }
+.breadcrumb .icon { width: 14px; height: 14px; }
+.breadcrumb a { color: var(--muted); text-decoration: none; }
+.breadcrumb span:last-child { color: var(--ink); }
+#section-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-hero { position: relative; padding-bottom: 11px; }
+.eyebrow { color: var(--accent); font-family: var(--mono); font-size: 10px; font-weight: 600; letter-spacing: 1.8px; line-height: 1.4; display: flex; align-items: center; gap: 9px; margin-bottom: 19px; }
+.eyebrow::before { content: ""; width: 22px; height: 1px; background: var(--accent); }
+.doc-hero h1 { font-size: clamp(42px, 4.2vw, 64px); letter-spacing: -3.2px; line-height: 1.08; font-weight: 760; margin: 0 0 26px; padding-right: 100px; }
+.hero-art { position: absolute; right: 3px; top: 2px; width: 102px; height: 96px; color: var(--accent); opacity: .65; }
+.hero-art svg { width: 100%; height: 100%; }
+.guide-note { padding: 14px 18px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); font-size: 12px; color: var(--muted); line-height: 1.75; margin: 0 0 24px !important; }
+.guide-note a { color: var(--accent); font-weight: 650; text-decoration: none; border-bottom: 1px solid color-mix(in srgb, var(--accent) 28%, transparent); }
+.lead { font-size: 16px; line-height: 1.85; color: var(--muted); margin: 22px 0 26px !important; }
+.lead strong { color: var(--ink); font-weight: 640; }
+.hero-facts { display: flex; flex-wrap: wrap; gap: 9px 26px; align-items: center; padding: 16px 0 0; color: var(--faint); font-size: 11px; }
+.hero-facts span { display: inline-flex; align-items: center; gap: 7px; }
+.hero-facts .icon { width: 14px; height: 14px; }
+.doc-chapter { margin-top: 52px; border-top: 1px solid var(--line); padding-top: 34px; }
+.doc-chapter:first-of-type { margin-top: 42px; }
+.doc-chapter:last-child { padding-bottom: 42px; }
+.doc-chapter h2 { position: relative; margin: 0 0 23px; font-size: 29px; line-height: 1.25; letter-spacing: -1px; font-weight: 710; padding-left: 0; }
+.doc-chapter h2::before { content: attr(data-chapter); display: block; color: var(--accent); font-family: var(--mono); font-size: 10px; font-weight: 500; letter-spacing: 1px; margin-bottom: 13px; }
+.doc-subsection { margin-top: 37px; }
+.doc-subsection h3 { margin: 0 0 17px; font-size: 20px; line-height: 1.4; letter-spacing: -.4px; font-weight: 690; }
+h1, h2, h3 { scroll-margin-top: 106px; }
+.heading-link { display: inline-flex; vertical-align: middle; margin-left: 9px; opacity: 0; color: var(--faint); text-decoration: none; }
+.heading-link .icon { width: 17px; height: 17px; }
+h2:hover .heading-link, h3:hover .heading-link, .heading-link:focus-visible { opacity: 1; }
+article p { margin: 17px 0; overflow-wrap: anywhere; }
+article strong { font-weight: 665; }
+article ul, article ol { margin: 17px 0; padding-left: 25px; }
+article li { margin: 8px 0; padding-left: 4px; overflow-wrap: anywhere; }
+article li::marker { color: var(--accent); font-weight: 600; }
+article li > p:first-child { margin-top: 0; }
+article li > p:last-child { margin-bottom: 0; }
+article li > ul, article li > ol { margin: 10px 0; }
+article code { font-family: var(--mono); font-size: .83em; background: var(--inline-bg); color: var(--accent); padding: .16em .37em; border-radius: 4px; box-decoration-break: clone; -webkit-box-decoration-break: clone; overflow-wrap: anywhere; }
+article a code { color: inherit; }
+article h3 code { font-size: .8em; }
+.code-block { max-width: 100%; margin: 23px 0; background: var(--code-bg); border: 1px solid var(--code-border); border-radius: 10px; overflow: hidden; color: var(--code-text); }
+.code-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 38px; padding: 6px 12px 6px 17px; background: var(--code-head); border-bottom: 1px solid var(--code-border); }
+.code-label { color: #adc8b7; font-family: var(--mono); font-size: 10px; letter-spacing: .5px; }
+.code-label::before { content: ""; display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: #87c6a0; margin-right: 8px; vertical-align: 1px; }
+.copy-code { align-items: center; justify-content: center; gap: 6px; min-width: 67px; min-height: 25px; padding: 3px 8px; border-radius: 5px; border: 1px solid #42584a; background: transparent; color: #c6dbcd; font-size: 10px; line-height: 1.3; }
+.copy-code .icon { width: 12px; height: 12px; }
+.copy-code:hover { background: #293e31; color: #fff; }
+article pre { max-width: 100%; margin: 0; padding: 20px; overflow-x: auto; scrollbar-width: thin; scrollbar-color: #54705d transparent; tab-size: 4; }
+article pre code { display: block; padding: 0; border-radius: 0; font-size: 11.5px; line-height: 1.85; white-space: pre; overflow-wrap: normal; color: var(--code-text); background: transparent; }
+.code-block[data-language="topology"] pre { padding: 21px 18px; }
+.code-block[data-language="topology"] pre code { font-size: 10px; line-height: 1.9; color: #b7d7c3; }
+.highlight .c, .highlight .ch, .highlight .cm, .highlight .c1, .highlight .cs { color: #9bb9a5; }
+.highlight .s, .highlight .s1, .highlight .s2, .highlight .sb, .highlight .sc { color: #e8c88b; }
+.highlight .k, .highlight .kd, .highlight .kn, .highlight .kr, .highlight .nb { color: #b6e0bd; }
+.highlight .nv, .highlight .vc, .highlight .vg, .highlight .vi { color: #a7d6e0; }
+.highlight .o { color: #d3b5e5; }
+.highlight .m, .highlight .mi, .highlight .mf { color: #d4d69e; }
+.table-wrap { margin: 24px 0; max-width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+table { width: 100%; border-collapse: collapse; font-size: 12px; line-height: 1.75; text-align: left; }
+thead { background: var(--paper-soft); }
+th { padding: 12px 15px; color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .8px; font-weight: 700; vertical-align: top; border-bottom: 1px solid var(--line); }
+td { padding: 13px 15px; vertical-align: top; border-bottom: 1px solid var(--line-soft); overflow-wrap: anywhere; }
+td:first-child { min-width: 150px; width: 28%; }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:hover { background: color-mix(in srgb, var(--accent-soft) 35%, var(--paper)); }
+td code { font-size: 10.5px; }
+table[data-columns="3"] { min-width: 560px; }
+table[data-columns="3"] td:first-child { width: 36%; }
+table[data-columns="3"] td:nth-child(2) { min-width: 106px; }
+.callout { padding: 17px 20px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 8px 8px 0; }
+.right-rail { position: sticky; top: 76px; padding-top: 101px; min-width: 0; }
+.rail-kicker { color: var(--faint); font-size: 9px; font-weight: 700; letter-spacing: 1.4px; margin: 0 0 15px; }
+.rail-intro { color: var(--muted); font-size: 11px; line-height: 1.8; margin: 0; }
+#section-nav { border-left: 1px solid var(--line); padding-left: 15px; display: flex; flex-direction: column; gap: 12px; max-height: 50dvh; overflow-y: auto; scrollbar-width: thin; }
+#section-nav a { font-size: 11px; line-height: 1.65; color: var(--muted); text-decoration: none; }
+#section-nav a:hover, #section-nav a.is-active { color: var(--accent); }
+.rail-meta { padding-top: 22px; margin-top: 28px; border-top: 1px solid var(--line); }
+.rail-meta p { color: var(--faint); font-size: 10px; margin: 0 0 10px; }
+.rail-meta strong { color: var(--ink); font-weight: 600; }
+.rail-action { display: flex; align-items: center; gap: 7px; background: transparent; border: 0; color: var(--muted); padding: 6px 0; font-size: 10px; text-decoration: none; }
+.rail-action .icon { width: 13px; height: 13px; }
+.rail-action:hover { color: var(--accent); }
+.doc-footer { border-top: 1px solid var(--line); padding: 28px 0 40px; margin-top: 24px; display: flex; align-items: center; justify-content: space-between; gap: 18px; color: var(--muted); font-size: 11px; }
+.footer-brand { color: var(--ink); font-size: 12px; font-weight: 650; }
+.doc-footer p { margin: 3px 0 0; color: var(--faint); font-size: 10px; }
+.back-to-top { display: inline-flex; align-items: center; gap: 7px; text-decoration: none; white-space: nowrap; }
+.back-to-top .icon { width: 14px; height: 14px; }
+.sidebar-backdrop { display: none; }
+.search-dialog { color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 0; max-width: min(660px, calc(100vw - 32px)); width: 660px; max-height: min(740px, calc(100dvh - 80px)); margin: 90px auto auto; box-shadow: 0 30px 100px rgb(0 0 0 / 25%); overflow: hidden; }
+.search-dialog::backdrop { background: rgb(10 27 18 / 45%); backdrop-filter: blur(5px); }
+.search-input-row { padding: 18px 20px; display: flex; align-items: center; gap: 13px; border-bottom: 1px solid var(--line); }
+.search-input-row > .icon { color: var(--accent); width: 21px; height: 21px; }
+#search-input { min-width: 0; flex: 1; background: transparent; border: 0; outline: 0; font-size: 16px; line-height: 1.5; }
+#search-input::placeholder { color: var(--faint); }
+#close-search { border: 1px solid var(--line); border-radius: 5px; background: var(--paper-soft); color: var(--muted); font-size: 10px; padding: 4px 8px; }
+#search-count { margin: 0; padding: 12px 20px 8px; color: var(--muted); font-size: 11px; }
+#search-results { overflow-y: auto; max-height: min(520px, calc(100dvh - 280px)); padding: 4px 10px 14px; }
+.search-result { display: block; color: var(--ink); border-radius: 8px; padding: 13px 12px; text-decoration: none; border: 1px solid transparent; }
+.search-result + .search-result { margin-top: 4px; }
+.search-result-path { display: block; color: var(--faint); font-family: var(--mono); font-size: 9px; line-height: 1.5; margin-bottom: 5px; }
+.search-result:hover, .search-result:focus-visible { background: var(--accent-soft); color: var(--ink); }
+.search-result strong, .search-result-title { display: block; font-size: 13px; font-weight: 650; color: var(--ink); margin-bottom: 4px; }
+.search-result p, .search-result-snippet { display: block; font-size: 12px; line-height: 1.7; margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+mark { background: #e5dda4; color: #292b16; border-radius: 2px; padding: 1px 0; }
+[data-theme="dark"] mark { background: #665f30; color: #fff0b0; }
+.search-empty { padding: 24px 15px; color: var(--muted); font-size: 13px; }
+.search-footer { padding: 10px 20px; display: flex; gap: 18px; align-items: center; background: var(--paper-soft); color: var(--faint); font-size: 10px; border-top: 1px solid var(--line); }
+.search-footer span { display: flex; align-items: center; gap: 6px; }
+.search-open { overflow: hidden; }
+.search-dialog[open] { position: fixed; inset-inline: 0; top: 0; z-index: 80; }
+@media (min-width: 1101px) { #menu-toggle { display: none !important; } .mobile-search { display: none !important; } }
+@media (max-width: 1390px) { .page-layout { grid-template-columns: 210px minmax(0, 1fr) 155px; column-gap: 34px; padding: 0 30px; } .topbar-inner { padding: 0 30px; } }
+@media (max-width: 1230px) { .page-layout { grid-template-columns: 210px minmax(0, 1fr); column-gap: 42px; } .right-rail { display: none; } .main-column { max-width: 850px; } }
+@media (max-width: 1100px) {
+  .topbar { height: 66px; }.topbar-inner { padding: 0 24px; gap: 17px; }
+  .header-label, .topbar-divider { display: none; }
+  .page-layout { display: block; padding: 0 32px; }
+  .main-column { max-width: 860px; margin: 0 auto; padding-top: 26px; }
+  .sidebar { position: static; height: auto; padding: 20px 0 0; }
+  .js-ready .sidebar { position: fixed; top: 66px; bottom: 0; left: 0; width: 292px; height: calc(100dvh - 66px); z-index: 40; background: var(--page); border-right: 1px solid var(--line); padding: 25px 20px; transform: translateX(-105%); transition: transform .18s ease; visibility: hidden; }
+  .js-ready .nav-open .sidebar { transform: translateX(0); visibility: visible; }
+  .sidebar-backdrop { display: block; position: fixed; inset: 66px 0 0; z-index: 35; border: 0; background: rgb(10 27 18 / 35%); backdrop-filter: blur(2px); }
+  .sidebar-footer { margin-top: 25px; }
+  .nav-open { overflow: hidden; }
+  .breadcrumb { margin-bottom: 33px; }
+}
+@media (max-width: 620px) {
+  body { font-size: 14px; line-height: 1.8; }
+  .topbar-inner { padding: 0 16px; gap: 10px; }.brand { font-size: 15px; gap: 7px; }.brand-mark, .brand-mark svg { width: 27px; height: 30px; }
+  .header-actions { gap: 7px; }.header-download { display: none; }.icon-button { width: 34px; height: 34px; }
+  .page-layout { padding: 0 22px; }.main-column { padding-top: 22px; }
+  .breadcrumb { font-size: 10px; margin-bottom: 31px; }
+  .eyebrow { font-size: 9px; letter-spacing: 1.3px; }
+  .doc-hero h1 { font-size: 43px; letter-spacing: -2px; padding-right: 0; margin-bottom: 24px; }.hero-art { display: none; }
+  .guide-note { padding: 13px 15px; font-size: 11px; }.lead { font-size: 14px; line-height: 1.9; }
+  .hero-facts { gap: 10px 17px; font-size: 10px; }
+  .doc-chapter { margin-top: 41px; padding-top: 28px; }.doc-chapter h2 { font-size: 25px; letter-spacing: -.65px; }.doc-subsection h3 { font-size: 19px; }
+  .doc-subsection { margin-top: 31px; } article li { padding-left: 2px; }article ol, article ul { padding-left: 22px; }
+  .heading-link { opacity: .6; }.heading-link .icon { width: 14px; height: 14px; }
+  .code-block { border-radius: 8px; margin: 19px 0; }.code-header { padding-left: 13px; } article pre { padding: 16px 14px; } article pre code { font-size: 10.5px; }
+  table { min-width: 470px; font-size: 11px; }th { padding: 10px 12px; font-size: 9px; }td { padding: 12px; }td code { font-size: 10px; }
+  .callout { padding: 14px 16px; }.doc-footer { padding-top: 24px; align-items: flex-start; }
+  .search-dialog { margin-top: 30px; max-height: calc(100dvh - 60px); }.search-input-row { padding: 15px; }.search-footer { gap: 12px; padding: 10px 15px; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, *::before, *::after { transition: none !important; animation: none !important; } }
+@page { size: auto; margin: 18mm 16mm; }
+@media print {
+  :root, html[data-theme="dark"] { --page: #fff; --paper: #fff; --ink: #111; --muted: #444; --faint: #555; --line: #ccc; --line-soft: #ddd; --accent: #174e38; --accent-soft: #f3f5f2; --inline-bg: #f0f0f0; --paper-soft: #eee; }
+  html, body { background: white; color: #111; font-size: 10pt; line-height: 1.55; }
+  .topbar, .sidebar, .right-rail, .breadcrumb, .heading-link, .hero-art, .hero-facts, .doc-footer, .skip-link, .sidebar-backdrop, .search-dialog, .js-ready .enhancement { display: none !important; }
+  .page-layout { display: block; padding: 0; max-width: none; }.main-column { max-width: none; padding: 0; }
+  .doc-hero h1 { font-size: 30pt; padding: 0; letter-spacing: -1pt; }.lead { font-size: 11pt; color: #333; }
+  .doc-chapter { margin-top: 23pt; padding-top: 15pt; }.doc-chapter h2 { font-size: 18pt; }.doc-subsection h3 { font-size: 13pt; }
+  h1, h2, h3 { break-after: avoid; }p, li { orphans: 3; widows: 3; }
+  .code-block { background: #f5f5f5; color: #111; border-color: #ccc; break-inside: auto; }.code-header { background: #eee; border-color: #ccc; }.code-label { color: #444; }.code-label::before { background: #555; }
+  article pre { overflow: visible; padding: 10pt; }article pre code { font-size: 8pt; color: #111 !important; white-space: pre-wrap; overflow-wrap: anywhere; }.code-block[data-language="topology"] pre code { font-size: 5.2pt; color: #333; white-space: pre; }
+  .highlight span { color: #111 !important; }
+  .table-wrap { overflow: visible; border-radius: 0; }.table-wrap table, table[data-columns="3"] { min-width: 0; width: 100%; font-size: 8pt; }td:first-child { min-width: 0; }th, td { padding: 6pt; }td code { font-size: 7pt; }thead { display: table-header-group; }tr { break-inside: avoid; }
+  a { color: #174e38; text-decoration: underline; }.callout, .guide-note { break-inside: avoid; }
+}
+
+/* Deployment guide: long original title and read-only deployment checklist. */
+.doc-hero h1 { font-size: clamp(36px, 3.2vw, 46px); line-height: 1.15; letter-spacing: -1.65px; padding-right: 100px; overflow-wrap: normal; text-wrap: balance; }
+article blockquote { margin: 24px 0; padding: 1px 21px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 8px 8px 0; color: var(--ink); }
+article blockquote p { margin: 16px 0; }
+table[data-columns="4"] { min-width: 650px; }
+table[data-columns="4"] td:first-child { width: 16%; min-width: 100px; }
+table[data-columns="4"] td:nth-child(2) { width: 18%; min-width: 110px; }
+table[data-columns="4"] td:nth-child(3) { width: 30%; }
+@media (max-width: 620px) { .doc-hero h1 { font-size: 34px; line-height: 1.17; letter-spacing: -1.2px; padding-right: 0; }article blockquote { padding: 1px 16px; } }
+@media print { .doc-hero h1 { font-size: 26pt; padding: 0; }table[data-columns="4"] { min-width: 0; font-size: 7.5pt; }table[data-columns="4"] td:first-child, table[data-columns="4"] td:nth-child(2) { min-width: 0; } article blockquote { break-inside: auto; } }
+
+/* Keep the source checklist visible and preserve bullets on its nested list. */
+article .task-list { list-style: none; padding-left: 0; }
+article .task-list-item { position: relative; list-style: none; padding-left: 27px; }
+article .task-list-item > input[type="checkbox"] { position: absolute; left: 1px; top: .48em; width: 15px; height: 15px; margin: 0; opacity: 1; accent-color: var(--accent); }
+article .task-list-item > ul { list-style: disc; padding-left: 23px; }
+.highlight .na { color: #a7d6e0; }
+.highlight .nn { color: #b6e0bd; }
+@media print { .highlight .na, .highlight .nn { color: #111; } }
+
+</style>
+</head>
+<body>
+<a href="#documentation" class="skip-link">Skip to documentation</a>
+<header class="topbar">
+  <div class="topbar-inner">
+    <button id="menu-toggle" class="icon-button enhancement" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="Open section navigation"><svg class="icon " aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+    <a class="brand" href="#gateway-access--deployment-team-guide"><span class="brand-mark"><svg aria-hidden="true" viewBox="0 0 36 38" fill="none"><path d="M7 6h21v26H7z" stroke="currentColor" stroke-width="1.7"/><path d="M13 11h20v16H13z" fill="var(--page)" stroke="currentColor" stroke-width="1.7"/><path d="M3 15h15m-4-4 4 4-4 4M23 23h10" stroke="currentColor" stroke-width="1.7"/></svg></span>Gateway Access</a>
+    <span class="topbar-divider" aria-hidden="true"></span><span class="header-label">Deployment team guide</span>
+    <div class="header-actions">
+      <a class="header-download" href="data:text/markdown;charset=utf-8;base64,IyBHYXRld2F5IEFjY2VzcyDigJMgRGVwbG95bWVudCB0ZWFtIGd1aWRlCgpUaGlzIGd1aWRlIGlzIGZvciB0aGUgdGVhbSB0aGF0IGRlcGxveXMgZ2F0ZXdheXMgYW5kIHVzZXMgdGhlIHBvcnRhbCB0byByZWFjaCB0aGVtLiBQb3J0YWwgaW5zdGFsbGF0aW9uIGFuZCBjb25maWd1cmF0aW9uIGFyZSBpbiBbYWRtaW4tZ3VpZGUubWRdKGFkbWluLWd1aWRlLm1kKS4KCkdhdGV3YXkgQWNjZXNzIGlzIGEgc2Vjb25kLCBpbmRlcGVuZGVudCB3YXkgaW50byBhIGdhdGV3YXkuIFRoZSBnYXRld2F5IGtlZXBzIGFuIG91dGJvdW5kIFNTSCB0dW5uZWwgdG8gdGhlIGNvbXBhbnkgcmVsYXkuIFRocm91Z2ggdGhlIHBvcnRhbCB5b3UgY2FuIG9wZW4gdGhlIGdhdGV3YXkncyB3ZWIgVUkgb3IgYW4gU1NIIHRlcm1pbmFsLCB3aXRob3V0IGluYm91bmQgYWNjZXNzIHRvIHRoZSBzaXRlLgoKIyMgMS4gU2lnbiBpbgoKMS4gT3BlbiB0aGUgcG9ydGFsIGFkZHJlc3MgeW91IHJlY2VpdmVkIGZyb20gdGhlIHBvcnRhbCBhZG1pbmlzdHJhdG9ycywgZm9yIGV4YW1wbGUgYGh0dHBzOi8vcG9ydGFsLmV4YW1wbGUuY29tYC4KMi4gU2lnbiBpbiB3aXRoIHlvdXIgcG9ydGFsIHVzZXJuYW1lIGFuZCBwYXNzd29yZC4KMy4gVGhlIGZpcnN0IHRpbWUsIHRoZSBwb3J0YWwgbWF5IGFzayB5b3UgdG8gc2V0IHVwICoqdHdvLXN0ZXAgdmVyaWZpY2F0aW9uKio6CiAgIC0gT3BlbiAqKkFjY291bnQg4oaSIFNldCB1cCB0d28tc3RlcCB2ZXJpZmljYXRpb24qKi4KICAgLSBJbiBNaWNyb3NvZnQgQXV0aGVudGljYXRvciAob3IgYW5vdGhlciBhdXRoZW50aWNhdG9yIGFwcCksIGFkZCBhbiBhY2NvdW50IGFuZCBlbnRlciB0aGUgc2V0dXAga2V5IHNob3duLgogICAtIFR5cGUgdGhlIDYtZGlnaXQgY29kZSB0byBmaW5pc2guCgogICBGcm9tIHRoZW4gb24sIGV2ZXJ5IHNpZ24taW4gYXNrcyBmb3IgYSBjb2RlIGZyb20gdGhlIGFwcC4KNC4gWW91IGFyZSBzaWduZWQgb3V0IGFmdGVyIDE1IG1pbnV0ZXMgd2l0aG91dCBhY3Rpdml0eSBhbmQgYWZ0ZXIgOCBob3VycyBhdCBtb3N0LiBXb3JraW5nIGluIGEgZ2F0ZXdheSdzIHdlYiBVSSBvciBTU0ggdGVybWluYWwgY291bnRzIGFzIGFjdGl2aXR5LgoKSWYgeW91IGxvc2UgeW91ciBwaG9uZSwgYXNrIGEgcG9ydGFsIGFkbWluaXN0cmF0b3IgdG8gcmVzZXQgeW91ciB0d28tc3RlcCB2ZXJpZmljYXRpb24uICoqQWNjb3VudCoqIGFsc28gbGlzdHMgeW91ciBhY3RpdmUgc2Vzc2lvbnM7IHVzZSAqKlNpZ24gb3V0IG90aGVyIHNlc3Npb25zKiogaWYgeW91IGZvcmdvdCB0byBzaWduIG91dCBzb21ld2hlcmUuCgojIyAyLiBGaW5kIGFuZCBvcGVuIGEgZ2F0ZXdheQoKVGhlICoqR2F0ZXdheXMqKiBwYWdlIGxpc3RzIDUwIGdhdGV3YXlzIHBlciBwYWdlLiBTZWFyY2ggYnkgbGFiZWwsIGdhdGV3YXkgSUQsIGhvc3QgbmFtZSBvciBJUCBhZGRyZXNzLgoKfCBCdXR0b24gfCBXaGF0IGl0IGRvZXMgfAp8IC0tLSB8IC0tLSB8CnwgKipPcGVuIHdlYiBVSSoqIHwgT3BlbnMgdGhlIGdhdGV3YXkncyB3ZWIgaW50ZXJmYWNlIChmb3IgZXhhbXBsZSB0aGUgR2FpYSBQb3J0YWwpIGluIGEgbmV3IHRhYiBhdCBgaHR0cHM6Ly88cG9ydGFsPjo8cG9ydD5gLiBTaWduIGluIHdpdGggdGhlIGdhdGV3YXkncyBvd24gY3JlZGVudGlhbHMuIHwKfCAqKk9wZW4gU1NIKiogfCBPcGVucyBhIHRlcm1pbmFsIGluIHRoZSBicm93c2VyLiBFbnRlciB0aGUgZ2F0ZXdheSdzIExpbnV4IHVzZXJuYW1lIGFuZCBwYXNzd29yZC4gVGhlIHBvcnRhbCBjaGVja3MgdGhlIGdhdGV3YXkncyBTU0ggaG9zdCBrZXkgYXV0b21hdGljYWxseS4gfAp8IExhYmVsIHwgRm9yIGFkbWluaXN0cmF0b3JzOiBvcGVucyAqKk1hbmFnZSBnYXRld2F5Kiogd2l0aCBzdGF0dXMsIGxhYmVsLCBIVFRQUyBjZXJ0aWZpY2F0ZSBhbmQgdW5yZWdpc3Rlci4gSG92ZXIgdG8gc2VlIHRoZSBnYXRld2F5IElELiB8CgpUaGUgYmFkZ2VzIGluIHRoZSAqKlN0YXR1cyoqIGNvbHVtbjoKCnwgQmFkZ2UgfCBNZWFuaW5nIHwKfCAtLS0gfCAtLS0gfAp8ICoqQ29ubmVjdG9yIG9ubGluZSoqIHwgVGhlIGdhdGV3YXkgY2hlY2tlZCBpbiB3aXRoaW4gdGhlIGxhc3QgbWludXRlLiB8CnwgKipMYXN0IHNlZW4g4oCmIGFnbyoqIHwgVGhlIHR1bm5lbCBpcyBkb3duIG9yIHRoZSBnYXRld2F5IGxvc3QgY29ubmVjdGl2aXR5LiB8CnwgKipXYWl0aW5nIGZvciBjb25uZWN0b3IqKiB8IEVucm9sbGVkLCBidXQgbm8gY2hlY2staW4gc2luY2UgdGhlIHBvcnRhbCBsYXN0IHJlc3RhcnRlZC4gfAp8ICoqRW5yb2xsbWVudCBwZW5kaW5nKiogfCBFbnJvbGxtZW50IHN0YXJ0ZWQgYnV0IGRpZCBub3QgZmluaXNoLiBSZXJ1biB0aGUgYnVuZGxlIG9uIHRoZSBnYXRld2F5LiB8CnwgKipVbnJlZ2lzdGVyZWQqKiB8IEFjY2VzcyBpcyByZXZva2VkLiB8CnwgKipUdW5uZWwgdXAqKiAvICoqVHVubmVsIGRvd24g4oCmKiogfCBXaGV0aGVyIHRoZSByZWxheSBob2xkcyB0aGUgZ2F0ZXdheSdzIHR1bm5lbCwgYW5kIGZvciBob3cgbG9uZyBpdCBoYXMgYmVlbiBkb3duLiB8CgojIyAzLiBCZWZvcmUgeW91IGRlcGxveSBhIGdhdGV3YXkKCkNoZWNrIHRoZSBmb2xsb3dpbmc6CgotIFsgXSAqKkJ1bmRsZS4qKiBZb3UgaGF2ZSB0aGUgZW5yb2xsbWVudCBidW5kbGUgZnJvbSB0aGUgcG9ydGFsIGFkbWluaXN0cmF0b3JzIChgYXV0b21hdGljLWVucm9sbC5zaGAgZm9yIHRoZSBnbG9iYWwgcm9sbG91dCwgb3IgYDxnYXRld2F5Pi1lbnJvbGwuc2hgIGZvciBhIHNpbmdsZSBnYXRld2F5KSwgYW5kIGl0IGhhc24ndCBleHBpcmVkLiBHbG9iYWwgYnVuZGxlcyBhcmUgdmFsaWQgZm9yIDHigJM5MCBkYXlzLgotIFsgXSAqKk91dGJvdW5kIGFjY2Vzcy4qKiBUaGUgZ2F0ZXdheSBjYW4gcmVhY2g6CiAgLSB0aGUgZW5yb2xsbWVudCBVUkwgKEhUVFBTLCBmb3IgZXhhbXBsZSBgZW5yb2xsLmV4YW1wbGUuY29tOjE4NDQ0YCk7CiAgLSB0aGUgcmVsYXkgb24gU1NIIHBvcnQgMjIuCi0gWyBdICoqVG9vbHMuKiogVGhlIGdhdGV3YXkgaGFzIGBzc2hgLCBgc3NoLWtleWdlbmAsIGBiYXNlNjRgLCBhbmQgYGN1cmxgIChvciBgY3VybF9jbGlgIG9uIEdhaWEpLgotIFsgXSAqKkludGVyZmFjZS4qKiBGb3IgdGhlIGdsb2JhbCBidW5kbGUsIHRoZSBnYXRld2F5IGhhcyB0aGUgaWRlbnRpdHkgaW50ZXJmYWNlIHRoZSBhZG1pbmlzdHJhdG9ycyBjaG9zZSAobm9ybWFsbHkgYE1nbXRgKSB3aXRoIGFuIGFkZHJlc3MuCi0gWyBdICoqQWNjb3VudC4qKiBZb3Uga25vdyB3aGljaCBMaW51eCBhY2NvdW50IHdpbGwgcnVuIHRoZSB0dW5uZWwuIEFsd2F5cyB1c2UgdGhlIHNhbWUgYWNjb3VudCBvbiB0aGF0IGdhdGV3YXk7IGl0cyBrZXlzIGFyZSBzdG9yZWQgaW4gdGhhdCBhY2NvdW50J3MgaG9tZSBkaXJlY3RvcnkuCgoqKkhhbmRsaW5nIHRoZSBidW5kbGUuKiogQSBidW5kbGUgY29udGFpbnMgYW4gZW5yb2xsbWVudCBzZWNyZXQ6CgotIFRyYW5zZmVyIGl0IG9ubHkgb3ZlciBTQ1AvU0ZUUCBvciBhbiBhcHByb3ZlZCBlbmNyeXB0ZWQgY2hhbm5lbC4gTmV2ZXIgdXNlIGVtYWlsLCBjaGF0IG9yIFVTQiBzdGlja3MgeW91IGRvbid0IGNvbnRyb2wuCi0gRG8gbm90IGNvcHkgdGhlIGB+Ly5nYXRld2F5LWFjY2Vzc2Agb3IgYH4vLnNzaC9nYXRld2F5LWFjY2Vzcy0qYCBmaWxlcyBmcm9tIG9uZSBnYXRld2F5IHRvIGFub3RoZXIuIEVhY2ggZ2F0ZXdheSBtdXN0IGNyZWF0ZSBpdHMgb3duIGtleS4KCiMjIDQuIERlcGxveSBhIGdhdGV3YXkKCiMjIyBHbG9iYWwgYnVuZGxlIChtb3N0IGdhdGV3YXlzKQoKMS4gQ29weSB0aGUgYnVuZGxlIHRvIHRoZSBnYXRld2F5OgoKICAgYGBgc2gKICAgc2NwIGF1dG9tYXRpYy1lbnJvbGwuc2ggYWRtaW5APGdhdGV3YXk+On4vCiAgIGBgYAoKMi4gT24gdGhlIGdhdGV3YXksIGFzIHRoZSB0dW5uZWwgYWNjb3VudCwgdGVzdCBvbmUgY29ubmVjdGlvbjoKCiAgIGBgYHNoCiAgIHNoIH4vYXV0b21hdGljLWVucm9sbC5zaCAtLW9uY2UKICAgYGBgCgogICBUaGUgc2NyaXB0IGNyZWF0ZXMgdGhlIGdhdGV3YXkncyBvd24gU1NIIGtleSBhbmQgZGV2aWNlIGNyZWRlbnRpYWwsIHJlYWRzIGl0cyBpZGVudGl0eSAoZm9yIGV4YW1wbGUgTUFDIGAwMDoxQzo3RjpDQjpGNDo2MGAgYmVjb21lcyBgZ3c3RkNCRjQ2MGApLCBlbnJvbGxzIGFuZCBvcGVucyB0aGUgdHVubmVsLiBQcmVzcyBDdHJsK0Mgd2hlbiB5b3UgaGF2ZSBjaGVja2VkIHN0ZXAgMy4KMy4gSW4gdGhlIHBvcnRhbCwgc2VhcmNoIGZvciB0aGUgZ2F0ZXdheSBJRCBvciBob3N0IG5hbWUuIENoZWNrICoqQ29ubmVjdG9yIG9ubGluZSoqLCB0aGVuIG9wZW4gdGhlIHdlYiBVSSBhbmQgU1NILgo0LiBLZWVwIHRoZSB0dW5uZWwgcnVubmluZyBwZXJtYW5lbnRseSAoc2VlIFtzZWN0aW9uIDVdKCM1LWtlZXAtdGhlLXR1bm5lbC1ydW5uaW5nKSkuCjUuIERlbGV0ZSB0aGUgYnVuZGxlIGZyb20gdGhlIGdhdGV3YXkgb25jZSBlbnJvbGxtZW50IHdvcmtzOgoKICAgYGBgc2gKICAgcm0gfi9hdXRvbWF0aWMtZW5yb2xsLnNoCiAgIGBgYAoKUnVubmluZyB0aGUgYnVuZGxlIGFnYWluIG9uIGFuIGVucm9sbGVkIGdhdGV3YXkgaXMgc2FmZS4gSXQga2VlcHMgdGhlIHNhbWUgSUQsIHBvcnRzIGFuZCBrZXksIGFuZCByZXBsYWNlcyBhIGNvbm5lY3RvciB0aGF0IGlzIHN0aWxsIHJ1bm5pbmcgZnJvbSBhbiBlYXJsaWVyIHJ1bi4gSWYgdGhlIGdhdGV3YXkgbG9zdCBpdHMgc2F2ZWQga2V5LCBpdCBrZWVwcyBpdHMgSUQgb25jZSB0aGUgb2xkIHR1bm5lbCBoYXMgYmVlbiBkb3duIGZvciAyIG1pbnV0ZXMuCgojIyMgSW5kaXZpZHVhbCBidW5kbGUgKG9uZSBuYW1lZCBnYXRld2F5KQoKU2FtZSBzdGVwcywgd2l0aCB0aGUgZ2F0ZXdheS1zcGVjaWZpYyBmaWxlOgoKYGBgc2gKc2ggfi88Z2F0ZXdheT4tZW5yb2xsLnNoIC0tb25jZQpgYGAKClRoZSBnYXRld2F5IGdldHMgdGhlIElEIHRoZSBhZG1pbmlzdHJhdG9ycyBkZWZpbmVkIGluIGl0cyBwcm9maWxlLgoKIyMgNS4gS2VlcCB0aGUgdHVubmVsIHJ1bm5pbmcKClRoZSBidW5kbGUgaW5zdGFsbHMgZXZlcnl0aGluZyB1bmRlciBgfi8uZ2F0ZXdheS1hY2Nlc3MvPGlkPi9gLiBGb3IgdGhlIGdsb2JhbCBidW5kbGUgYDxpZD5gIGlzIGBhdXRvbWF0aWNgOyBmb3IgYW4gaW5kaXZpZHVhbCBidW5kbGUgaXQgaXMgdGhlIGdhdGV3YXkgSUQuIFRoZSB0dW5uZWwgbXVzdCBydW4gYXQgYm9vdCBhbmQgcmVzdGFydCBpZiBpdCBzdG9wcy4KCk9uIGEgTGludXggZ2F0ZXdheSB3aXRoIHN5c3RlbWQsIGNyZWF0ZSBgL2V0Yy9zeXN0ZW1kL3N5c3RlbS9nYXRld2F5LWFjY2Vzcy5zZXJ2aWNlYC4gUmVwbGFjZSBgZ3d0dW5uZWxgIHdpdGggdGhlIHR1bm5lbCBhY2NvdW50IGFuZCBgYXV0b21hdGljYCB3aXRoIHRoZSBpbnN0YWxsIGZvbGRlcjoKCmBgYGluaQpbVW5pdF0KRGVzY3JpcHRpb249R2F0ZXdheSBBY2Nlc3MgdHVubmVsCldhbnRzPW5ldHdvcmstb25saW5lLnRhcmdldApBZnRlcj1uZXR3b3JrLW9ubGluZS50YXJnZXQKU3RhcnRMaW1pdEludGVydmFsU2VjPTAKCltTZXJ2aWNlXQpVc2VyPWd3dHVubmVsCkV4ZWNTdGFydD0vYmluL3NoIC9ob21lL2d3dHVubmVsLy5nYXRld2F5LWFjY2Vzcy9hdXRvbWF0aWMvZ2F0ZXdheS1lbnJvbGxtZW50LnNoIGVucm9sbCAtLW9uY2UgL2hvbWUvZ3d0dW5uZWwvLmdhdGV3YXktYWNjZXNzL2F1dG9tYXRpYy9lbnJvbGxtZW50LnByb2ZpbGUKUmVzdGFydD1hbHdheXMKUmVzdGFydFNlYz0xMHMKCltJbnN0YWxsXQpXYW50ZWRCeT1tdWx0aS11c2VyLnRhcmdldApgYGAKCmBgYHNoCnN1ZG8gc3lzdGVtY3RsIGRhZW1vbi1yZWxvYWQKc3VkbyBzeXN0ZW1jdGwgZW5hYmxlIC0tbm93IGdhdGV3YXktYWNjZXNzLnNlcnZpY2UKc3VkbyBqb3VybmFsY3RsIC11IGdhdGV3YXktYWNjZXNzLnNlcnZpY2UgLWYKYGBgCgpPbiBnYXRld2F5cyB3aXRob3V0IHN5c3RlbWQsIHJ1biB0aGUgc2FtZSBgRXhlY1N0YXJ0YCBjb21tYW5kIHdpdGggdGhlIHBsYXRmb3JtJ3MgYXBwcm92ZWQgc3RhcnR1cCBtZXRob2QuIEFzayB0aGUgZ2F0ZXdheSBwbGF0Zm9ybSB0ZWFtIHdoaWNoIG9uZSB0byB1c2UuCgpDaGVjayB0aGUgdHVubmVsIGFmdGVyIGEgcmVib290OiB0aGUgcG9ydGFsIHNob3VsZCBzaG93ICoqQ29ubmVjdG9yIG9ubGluZSoqIHdpdGhpbiBhYm91dCBhIG1pbnV0ZS4KClRvIHN0b3AgcHVibGljLUlQIGxvb2t1cHMgKHRoZSBjb25uZWN0b3IgYXNrcyBpcGlmeSBmb3IgdGhlIGdhdGV3YXkncyBwdWJsaWMgYWRkcmVzcyksIHNldCBgR0FURVdBWV9QVUJMSUNfSVBfTE9PS1VQPW9mZmAgZm9yIHRoZSBzZXJ2aWNlLgoKIyMgNi4gUmV2b2tlIGEgZ2F0ZXdheQoKUmV2b2tlIGEgZ2F0ZXdheSB3aGVuIGl0IGlzIGRlY29tbWlzc2lvbmVkLCByZXBsYWNlZCwgb3IgbWF5IGJlIGNvbXByb21pc2VkLiBSZXZva2luZzoKCi0gYmxvY2tzIHBvcnRhbCBhY2Nlc3MgdG8gdGhlIGdhdGV3YXkgaW1tZWRpYXRlbHk7Ci0gY2xvc2VzIG9wZW4gd2ViIGFuZCBTU0ggc2Vzc2lvbnM7Ci0gcmVtb3ZlcyB0aGUgZ2F0ZXdheSdzIGtleSBmcm9tIHRoZSByZWxheTsKLSBzdG9wcyB0aGUgdHVubmVsIGF0IHRoZSBnYXRld2F5J3MgbmV4dCBjaGVjaywgd2l0aGluIGFib3V0IGEgbWludXRlLgoKRnJvbSB0aGUgZ2F0ZXdheSBpdHNlbGYgKG5vIHBvcnRhbCBhZG1pbmlzdHJhdG9yIHJpZ2h0cyBuZWVkZWQpOgoKYGBgc2gKc2ggfi8uZ2F0ZXdheS1hY2Nlc3MvPGlkPi9nYXRld2F5LWVucm9sbG1lbnQuc2ggdW5yZWdpc3RlciB+Ly5nYXRld2F5LWFjY2Vzcy88aWQ+L2Vucm9sbG1lbnQucHJvZmlsZQpgYGAKCk9yIGFzayBhIHBvcnRhbCBhZG1pbmlzdHJhdG9yIHRvIGNsaWNrIHRoZSBnYXRld2F5J3MgbGFiZWwsIHRoZW4gKipVbnJlZ2lzdGVy4oCmKiouCgpJZiB0aGUgc2NyaXB0IHNheXMgdGhlIHBvcnRhbCBjb3VsZCBub3QgZmluaXNoIHJlbGF5IGtleSBjbGVhbnVwLCBydW4gaXQgYWdhaW4gbGF0ZXIuIFRoZSBnYXRld2F5IGlzIGFscmVhZHkgYmxvY2tlZC4KCldoZW4geW91IGRlY29tbWlzc2lvbiB0aGUgaGFyZHdhcmUsIGFsc28gc3RvcCBhbmQgZGlzYWJsZSB0aGUgc2VydmljZSwgdGhlbiByZW1vdmUgYH4vLmdhdGV3YXktYWNjZXNzYCBhbmQgYH4vLnNzaC9nYXRld2F5LWFjY2Vzcy0qYCBmcm9tIHRoZSB0dW5uZWwgYWNjb3VudC4KCiMjIDcuIFJlLWVucm9sbCBhIGdhdGV3YXkKCnwgU2l0dWF0aW9uIHwgV2hhdCB0byBkbyB8CnwgLS0tIHwgLS0tIHwKfCBUaGUgZ2F0ZXdheSB3YXMgcmVib290ZWQgb3IgbG9zdCBjb25uZWN0aXZpdHkgfCBOb3RoaW5nLiBUaGUgdHVubmVsIHJlY29ubmVjdHMgYnkgaXRzZWxmLiB8CnwgVGhlIHNlcnZpY2Ugd2FzIHN0b3BwZWQgfCBTdGFydCB0aGUgc2VydmljZSBhZ2Fpbiwgb3IgcmVydW4gdGhlIGJ1bmRsZS4gfAp8IFRoZSBnYXRld2F5IHdhcyByZXZva2VkIGFuZCBzaG91bGQgY29tZSBiYWNrIHwgQXNrIHRoZSBwb3J0YWwgYWRtaW5pc3RyYXRvcnMuIEVpdGhlciB0aGV5IGdpdmUgeW91IGEgbmV3IGluZGl2aWR1YWwgYnVuZGxlICgqKlByZXBhcmUgcmUtZW5yb2xsbWVudCoqKSwgb3IsIGlmIGdsb2JhbCByZS1lbnJvbGxtZW50IGlzIGFsbG93ZWQsIHlvdSByZXJ1biBhIGN1cnJlbnQgZ2xvYmFsIGJ1bmRsZSBvbiB0aGUgZ2F0ZXdheS4gVGhlIG9sZCBjcmVkZW50aWFscyBuZXZlciB3b3JrIGFnYWluLiB8CnwgVGhlIGdhdGV3YXkgd2FzIHJlcGxhY2VkIHdpdGggbmV3IGhhcmR3YXJlIHwgRW5yb2xsIHRoZSBuZXcgZGV2aWNlIGFzIGEgbmV3IGdhdGV3YXksIGFuZCBhc2sgdGhlIGFkbWluaXN0cmF0b3JzIHRvIHVucmVnaXN0ZXIgYW5kIHJlbW92ZSB0aGUgb2xkIG9uZS4gfAoKIyMgOC4gVHJvdWJsZXNob290aW5nCgp8IE1lc3NhZ2Ugb24gdGhlIGdhdGV3YXkgfCBDYXVzZSBhbmQgZml4IHwKfCAtLS0gfCAtLS0gfAp8IGBHYXRld2F5IGVucm9sbG1lbnQgY291bGQgbm90IHJlYWNoIHRoZSBwb3J0YWxgIHwgTm8gcm91dGUgdG8gdGhlIGVucm9sbG1lbnQgVVJMLCBhIGZpcmV3YWxsIGJsb2NrLCBvciBhIHByb3h5IGluIHRoZSB3YXkuIFRlc3Qgd2l0aCBgY3VybCAtdiBodHRwczovLzxlbnJvbGxtZW50LXVybD5gLiB8CnwgYOKApiAoSFRUUCA0MDEpYCB8IEJ1bmRsZSBleHBpcmVkLCByZXZva2VkIG9yIHJlcGxhY2VkLiBBc2sgZm9yIGEgY3VycmVudCBidW5kbGUuIHwKfCBg4oCmIChIVFRQIDQwOSlgLCAiaWRlbnRpdHkgc2V0dGluZ3MgY2hhbmdlZCIgfCBUaGUgYWRtaW5pc3RyYXRvcnMgY2hhbmdlZCB0aGUgaWRlbnRpdHkgc2V0dGluZ3MuIEFzayBmb3IgYSBuZXdseSBnZW5lcmF0ZWQgZ2xvYmFsIGJ1bmRsZS4gfAp8IGDigKYgKEhUVFAgNDA5KWAsICJrZXkgaXMgYWxyZWFkeSBib3VuZCIgfCBUaGUgZ2F0ZXdheSdzIGtleSBiZWxvbmdzIHRvIGFub3RoZXIgZW5yb2xsbWVudC4gRG9uJ3QgY29weSBrZXlzIGJldHdlZW4gZ2F0ZXdheXM7IGNvbnRhY3QgdGhlIGFkbWluaXN0cmF0b3JzLiB8CnwgYOKApiAoSFRUUCA0MDkpYCwgInN0aWxsIGNvbm5lY3RlZCB3aXRoIGl0cyBwcmV2aW91cyBrZXkiIHwgVGhlIGdhdGV3YXkgbG9zdCBpdHMgc2F2ZWQga2V5IHdoaWxlIGl0cyBvbGQgdHVubmVsIGlzIHN0aWxsIHVwLiBTdG9wIHRoZSBvdGhlciBjb25uZWN0b3IgKG9yIHdhaXQgZm9yIHRoZSB0dW5uZWwgdG8gZHJvcCksIHdhaXQgMiBtaW51dGVzLCBydW4gdGhlIGJ1bmRsZSBhZ2Fpbi4gfAp8IGDigKYgKEhUVFAgNDEwKWAgfCBUaGUgZ2F0ZXdheSB3YXMgcmV2b2tlZC4gU2VlIFtzZWN0aW9uIDddKCM3LXJlLWVucm9sbC1hLWdhdGV3YXkpLiB8CnwgYFJFTU9URSBIT1NUIElERU5USUZJQ0FUSU9OIEhBUyBDSEFOR0VEYCByaWdodCBhZnRlciBlbnJvbGxtZW50IHwgVGhlIHJlbGF5IGFkZHJlc3MgaW4gdGhlIHBvcnRhbCBwb2ludHMgdG8gdGhlIGdhdGV3YXkgaXRzZWxmIChmb3IgZXhhbXBsZSBgMTI3LjAuMC4xYCkuIEFzayB0aGUgYWRtaW5pc3RyYXRvcnMgdG8gc2V0IGEgcmVsYXkgYWRkcmVzcyB0aGUgZ2F0ZXdheXMgY2FuIHJlYWNoLiB8CnwgYOKApiAoSFRUUCA1MDIpYCAiUmVsYXkga2V5IGluc3RhbGxhdGlvbiBmYWlsZWQiIHwgUHJvYmxlbSBvbiB0aGUgcmVsYXkgc2lkZS4gUmVwb3J0IGl0IHRvIHRoZSBwb3J0YWwgYWRtaW5pc3RyYXRvcnMsIHRoZW4gcmVydW4uIHwKfCBgTUFDIGFkZHJlc3MgdW5hdmFpbGFibGUgb24gTWdtdGAgLyBgSVB2NCBhZGRyZXNzIHVuYXZhaWxhYmxlYCB8IFRoZSBpZGVudGl0eSBpbnRlcmZhY2UgaXMgbWlzc2luZyBvciBoYXMgbm8gYWRkcmVzcy4gRml4IHRoZSBpbnRlcmZhY2UsIG9yIGFzayB3aGljaCBpbnRlcmZhY2UgdG8gdXNlLiB8CnwgYEdhdGV3YXkgZW5yb2xsbWVudCByZXZva2VkIG9yIHJlamVjdGVkYCB3aGlsZSBydW5uaW5nIHwgVGhlIGdhdGV3YXkgd2FzIHVucmVnaXN0ZXJlZCBvciBpdHMgdG9rZW4gd2FzIHJlcGxhY2VkLiB8Cgp8IFByb2JsZW0gaW4gdGhlIHBvcnRhbCB8IFdoYXQgdG8gY2hlY2sgfAp8IC0tLSB8IC0tLSB8CnwgKipPcGVuIHdlYiBVSSoqIHNob3dzICJHYXRld2F5IEhUVFBTIHVuYXZhaWxhYmxlIiB8IFRoZSBjb25uZWN0b3IgaXMgb2ZmbGluZSwgb3IgdGhlIGdhdGV3YXkncyBIVFRQUyBjZXJ0aWZpY2F0ZSBjaGFuZ2VkLiBBc2sgYW4gYWRtaW5pc3RyYXRvciB0byBjaGVjayAqKkhUVFBTIGNlcnRpZmljYXRlKiouIHwKfCBTU0ggc2F5cyAiY3JlZGVudGlhbHMsIG9yIGhvc3Qga2V5IHJlamVjdGVkIiB8IFdyb25nIExpbnV4IHVzZXJuYW1lIG9yIHBhc3N3b3JkLiBJZiB0aGUgZ2F0ZXdheSdzIFNTSCBob3N0IGtleSBjaGFuZ2VkIChmb3IgZXhhbXBsZSBhZnRlciBhIHJlaW5zdGFsbCksIGl0IG11c3QgYmUgZW5yb2xsZWQgYWdhaW4uIHwKfCBTU0ggc2hvd3MgKipEaXNjb25uZWN0ZWQqKiByaWdodCBhZnRlciAqKkNvbm5lY3QqKiB8IFlvdSBtYXkgYWxyZWFkeSBoYXZlIDEwIHRlcm1pbmFscyBvcGVuICh0aGUgcGVyLXVzZXIgbGltaXQpOyBjbG9zZSBzb21lLiBPdGhlcndpc2UgY2hlY2sgdGhhdCB0aGUgZ2F0ZXdheSBzaG93cyAqKkNvbm5lY3RvciBvbmxpbmUqKi4gfAp8IFRoZSBnYXRld2F5IGlzIG5vdCBpbiB0aGUgbGlzdCB8IFNlYXJjaCBieSBJRCwgaG9zdCBuYW1lIG9yIElQLiBVbnJlZ2lzdGVyZWQgZ2F0ZXdheXMgc3RheSBsaXN0ZWQgYXMgKipVbnJlZ2lzdGVyZWQqKiB1bnRpbCBhbiBhZG1pbmlzdHJhdG9yIHJlbW92ZXMgdGhlbS4gfAp8IFRoZSBicm93c2VyIHdhcm5zIGFib3V0IHRoZSBjZXJ0aWZpY2F0ZSB8IFRoZSBwb3J0YWwgdXNlcyBhIHNlbGYtc2lnbmVkIGNlcnRpZmljYXRlIHVudGlsIHRoZSBhZG1pbmlzdHJhdG9ycyBpbnN0YWxsIHRoZWlyIG93bi4gQ2hlY2sgd2l0aCB0aGVtIGJlZm9yZSBhY2NlcHRpbmcgaXQuIHwK" download="deployment-guide.md" aria-label="Download the original deployment team guide Markdown"><svg class="icon " aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg><span>deployment-guide.md</span></a>
+      <button class="icon-button enhancement mobile-search" data-open-search type="button" aria-label="Search the documentation"><svg class="icon " aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg></button>
+      <button id="theme-toggle" class="icon-button enhancement" type="button" aria-label="Switch color theme"><svg class="icon theme-moon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20.5 13.4A8.8 8.8 0 0 1 10.6 3.5a8.8 8.8 0 1 0 9.9 9.9Z"/></svg><svg class="icon theme-sun" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button>
+    </div>
+  </div>
+  <div class="reading-track" aria-hidden="true"><span id="reading-progress"></span></div>
+</header>
+<button id="sidebar-backdrop" class="sidebar-backdrop" hidden type="button" aria-label="Close section navigation" tabindex="-1"></button>
+<div class="page-layout">
+  <aside id="sidebar" class="sidebar" aria-label="Documentation navigation">
+    <button class="search-launch enhancement" data-open-search type="button"><svg class="icon " aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><span>Search guide</span><kbd aria-hidden="true">Ctrl K</kbd></button>
+    <p class="sidebar-caption">CONTENTS</p>
+    <nav class="toc-scroll" aria-label="Chapters"><ol class="toc"><li><a class="toc-link is-active" href="#gateway-access--deployment-team-guide" aria-current="location"><span class="toc-number">00</span><span>Overview</span></a></li><li><a class="toc-link" href="#1-sign-in" title="1. Sign in"><span class="toc-number">01</span><span>Sign in</span></a></li><li><a class="toc-link" href="#2-find-and-open-a-gateway" title="2. Find and open a gateway"><span class="toc-number">02</span><span>Find &amp; open a gateway</span></a></li><li><a class="toc-link" href="#3-before-you-deploy-a-gateway" title="3. Before you deploy a gateway"><span class="toc-number">03</span><span>Before deployment</span></a></li><li><a class="toc-link" href="#4-deploy-a-gateway" title="4. Deploy a gateway"><span class="toc-number">04</span><span>Deploy a gateway</span></a></li><li><a class="toc-link" href="#5-keep-the-tunnel-running" title="5. Keep the tunnel running"><span class="toc-number">05</span><span>Keep the tunnel running</span></a></li><li><a class="toc-link" href="#6-revoke-a-gateway" title="6. Revoke a gateway"><span class="toc-number">06</span><span>Revoke a gateway</span></a></li><li><a class="toc-link" href="#7-re-enroll-a-gateway" title="7. Re-enroll a gateway"><span class="toc-number">07</span><span>Re-enroll a gateway</span></a></li><li><a class="toc-link" href="#8-troubleshooting" title="8. Troubleshooting"><span class="toc-number">08</span><span>Troubleshooting</span></a></li></ol></nav>
+    <div class="sidebar-footer"><div class="reference-label">Complete deployment team guide</div><p>Linux · Docker · HTTPS &amp; SSH</p></div>
+  </aside>
+  <main class="main-column">
+    <div class="breadcrumb" aria-label="Current section"><svg class="icon " aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5c-3-2-6-2-9-1v15c3-1 6-1 9 1 3-2 6-2 9-1V4c-3-1-6-1-9 1Zm0 0v15"/></svg><a href="#gateway-access--deployment-team-guide">Deployment team guide</a><span aria-hidden="true">/</span><span id="section-label">Overview</span></div>
+    <article id="documentation" aria-label="Gateway Access complete deployment team guide"><section class="doc-hero" data-search-section="" data-title="Gateway Access – Deployment team guide" aria-labelledby="gateway-access--deployment-team-guide"><div class="eyebrow" data-enhancement="true">DEPLOYMENT TEAM GUIDE</div><div class="hero-art" data-enhancement="true" aria-hidden="true"><svg viewbox="0 0 110 100" fill="none"><path d="M20 26h34v48h34M54 50h34" stroke="currentColor" stroke-width="1.2"></path><path d="M54 26V9M20 26v43" stroke="currentColor" stroke-width="1.2" stroke-dasharray="3 4" opacity=".55"></path><rect x="9" y="15" width="22" height="22" rx="6" fill="var(--accent-soft)" stroke="currentColor"></rect><rect x="77" y="39" width="22" height="22" rx="6" fill="var(--accent-soft)" stroke="currentColor"></rect><rect x="77" y="63" width="22" height="22" rx="6" fill="var(--accent-soft)" stroke="currentColor"></rect><circle cx="54" cy="26" r="5" fill="var(--page)" stroke="currentColor"></circle><circle cx="20" cy="74" r="5" fill="var(--page)" stroke="currentColor"></circle><circle cx="54" cy="9" r="2" fill="currentColor"></circle><path d="M16 26h8m-4-4v8M84 50h8m-4-4v8M84 74h8m-4-4v8" stroke="currentColor" stroke-width="1.2"></path></svg></div><h1 id="gateway-access--deployment-team-guide" tabindex="-1">Gateway Access – Deployment team guide</h1>
+<p class="guide-note">This guide is for the team that deploys gateways and uses the portal to reach them. Portal installation and configuration are in <a href="admin-guide.md">admin-guide.md</a>.</p>
+<p class="lead">Gateway Access is a second, independent way into a gateway. The gateway keeps an outbound SSH tunnel to the company relay. Through the portal you can open the gateway's web UI or an SSH terminal, without inbound access to the site.</p>
+<div class="hero-facts" data-enhancement="true"><span><svg class="icon " aria-hidden="true" viewbox="0 0 24 24"><path d="M12 5c-3-2-6-2-9-1v15c3-1 6-1 9 1 3-2 6-2 9-1V4c-3-1-6-1-9 1Zm0 0v15"></path></svg>8 chapters</span><span><svg class="icon " aria-hidden="true" viewbox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="2"></rect><path d="m7 9 3 3-3 3m6 0h4"></path></svg>7 code blocks</span><span><svg class="icon " aria-hidden="true" viewbox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M3 9h18M3 14h18M9 4v16"></path></svg>5 reference tables</span></div></section><section class="doc-chapter" id="chapter-1-sign-in" data-title="1. Sign in" aria-labelledby="1-sign-in"><div class="chapter-intro" data-search-section="" data-title="1. Sign in"><h2 id="1-sign-in" tabindex="-1" data-chapter="01">1. Sign in<a class="heading-link" data-enhancement="true" href="#1-sign-in" aria-label="Link to 1. Sign in"><svg class="icon " aria-hidden="true" viewbox="0 0 24 24"><path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 1 1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" transform="translate(1 0)"></path></svg></a></h2>
+<ol>
+<li><p>Open the portal address you received from the portal administrators, for example <code>https://portal.example.com</code>.</p>
+</li>
+<li><p>Sign in with your portal username and password.</p>
+</li>
+<li><p>The first time, the portal may ask you to set up <strong>two-step verification</strong>:</p>
+<ul>
+<li>Open <strong>Account → Set up two-step verification</strong>.</li>
+<li>In Microsoft Authenticator (or another authenticator app), add an account and enter the setup key shown.</li>
+<li>Type the 6-digit code to finish.</li>
+</ul>
+<p>From then on, every sign-in asks for a code from the app.</p>
+</li>
+<li><p>You are signed out after 15 minutes without activity and after 8 hours at most. Working in a gateway's web UI or SSH terminal counts as activity.</p>
+</li>
+</ol>
+<p>If you lose your phone, ask a portal administrator to reset your two-step verification. <strong>Account</strong> also lists your active sessions; use <strong>Sign out other sessions</strong> if you forgot to sign out somewhere.</p>
+</div></section><section class="doc-chapter" id="chapter-2-find-and-open-a-gateway" data-title="2. Find and open a gateway" aria-labelledby="2-find-and-open-a-gateway"><div class="chapter-intro" data-search-section="" data-title="2. Find and open a gateway"><h2 id="2-find-and-open-a-gateway" tabindex="-1" data-chapter="02">2. Find and open a gateway<a class="heading-link" data-enhancement="true" href="#2-find-and-open-a-gateway" aria-label="Link to 2. Find and open a gateway"><svg class="icon " aria-hidden="true" viewbox="0 0 24 24"><path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 1 1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" transform="translate(1 0)"></path></svg></a></h2>
+<p>The <strong>Gateways</strong> page lists 50 gateways per page. Search by label, gateway ID, host name or IP address.</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Button / What it does table; scroll horizontally if needed"><table data-columns="2">
+<thead>
+<tr>
+<th scope="col">Button</th>
+<th scope="col">What it does</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Open web UI</strong></td>
+<td>Opens the gateway's web interface (for example the Gaia Portal) in a new tab at <code>https://&lt;portal&gt;:&lt;port&gt;</code>. Sign in with the gateway's own credentials.</td>
+</tr>
+<tr>
+<td><strong>Open SSH</strong></td>
+<td>Opens a terminal in the browser. Enter the gateway's Linux username and password. The portal checks the gateway's SSH host key automatically.</td>
+</tr>
+<tr>
+<td>Label</td>
+<td>For administrators: opens <strong>Manage gateway</strong> with status, label, HTTPS certificate and unregister. Hover to see the gateway ID.</td>
+</tr>
+</tbody></table></div>
+<p>The badges in the <strong>Status</strong> column:</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Badge / Meaning table; scroll horizontally if needed"><table data-columns="2">
+<thead>
+<tr>
+<th scope="col">Badge</th>
+<th scope="col">Meaning</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Connector online</strong></td>
+<td>The gateway checked in within the last minute.</td>
+</tr>
+<tr>
+<td><strong>Last seen … ago</strong></td>
+<td>The tunnel is down or the gateway lost connectivity.</td>
+</tr>
+<tr>
+<td><strong>Waiting for connector</strong></td>
+<td>Enrolled, but no check-in since the portal last restarted.</td>
+</tr>
+<tr>
+<td><strong>Enrollment pending</strong></td>
+<td>Enrollment started but did not finish. Rerun the bundle on the gateway.</td>
+</tr>
+<tr>
+<td><strong>Unregistered</strong></td>
+<td>Access is revoked.</td>
+</tr>
+<tr>
+<td><strong>Tunnel up</strong> / <strong>Tunnel down …</strong></td>
+<td>Whether the relay holds the gateway's tunnel, and for how long it has been down.</td>
+</tr>
+</tbody></table></div>
+</div></section><section class="doc-chapter" id="chapter-3-before-you-deploy-a-gateway" data-title="3. Before you deploy a gateway" aria-labelledby="3-before-you-deploy-a-gateway"><div class="chapter-intro" data-search-section="" data-title="3. Before you deploy a gateway"><h2 id="3-before-you-deploy-a-gateway" tabindex="-1" data-chapter="03">3. Before you deploy a gateway<a class="heading-link" data-enhancement="true" href="#3-before-you-deploy-a-gateway" aria-label="Link to 3. Before you deploy a gateway"><svg class="icon " aria-hidden="true" viewbox="0 0 24 24"><path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 1 1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" transform="translate(1 0)"></path></svg></a></h2>
+<p>Check the following:</p>
+<ul class="task-list">
+<li class="task-list-item"><input disabled type="checkbox" aria-label="Bundle checklist item"> <strong>Bundle.</strong> You have the enrollment bundle from the portal administrators (<code>automatic-enroll.sh</code> for the global rollout, or <code>&lt;gateway&gt;-enroll.sh</code> for a single gateway), and it hasn't expired. Global bundles are valid for 1–90 days.</li>
+<li class="task-list-item"><input disabled type="checkbox" aria-label="Outbound access checklist item"> <strong>Outbound access.</strong> The gateway can reach:<ul>
+<li>the enrollment URL (HTTPS, for example <code>enroll.example.com:18444</code>);</li>
+<li>the relay on SSH port 22.</li>
+</ul>
+</li>
+<li class="task-list-item"><input disabled type="checkbox" aria-label="Tools checklist item"> <strong>Tools.</strong> The gateway has <code>ssh</code>, <code>ssh-keygen</code>, <code>base64</code>, and <code>curl</code> (or <code>curl_cli</code> on Gaia).</li>
+<li class="task-list-item"><input disabled type="checkbox" aria-label="Interface checklist item"> <strong>Interface.</strong> For the global bundle, the gateway has the identity interface the administrators chose (normally <code>Mgmt</code>) with an address.</li>
+<li class="task-list-item"><input disabled type="checkbox" aria-label="Account checklist item"> <strong>Account.</strong> You know which Linux account will run the tunnel. Always use the same account on that gateway; its keys are stored in that account's home directory.</li>
+</ul>
+<p><strong>Handling the bundle.</strong> A bundle contains an enrollment secret:</p>
+<ul>
+<li>Transfer it only over SCP/SFTP or an approved encrypted channel. Never use email, chat or USB sticks you don't control.</li>
+<li>Do not copy the <code>~/.gateway-access</code> or <code>~/.ssh/gateway-access-*</code> files from one gateway to another. Each gateway must create its own key.</li>
+</ul>
+</div></section><section class="doc-chapter" id="chapter-4-deploy-a-gateway" data-title="4. Deploy a gateway" aria-labelledby="4-deploy-a-gateway"><div class="chapter-intro" data-search-section="" data-title="4. Deploy a gateway"><h2 id="4-deploy-a-gateway" tabindex="-1" data-chapter="04">4. Deploy a gateway<a class="heading-link" data-enhancement="true" href="#4-deploy-a-gateway" aria-label="Link to 4. Deploy a gateway"><svg class="icon " aria-hidden="true" viewbox="0 0 24 24"><path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 1 1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" transform="translate(1 0)"></path></svg></a></h2>
+</div><section class="doc-subsection" data-search-section="" data-title="Global bundle (most gateways)" aria-labelledby="global-bundle-most-gateways"><h3 id="global-bundle-most-gateways" tabindex="-1">Global bundle (most gateways)<a class="heading-link" data-enhancement="true" href="#global-bundle-most-gateways" aria-label="Link to Global bundle (most gateways)"><svg class="icon " aria-hidden="true" viewbox="0 0 24 24"><path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 1 1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" transform="translate(1 0)"></path></svg></a></h3>
+<ol>
+<li><p>Copy the bundle to the gateway:</p>
+<div class="code-block" data-language="sh"><div class="code-header" data-enhancement="true"><span class="code-label">SHELL</span><button class="copy-code enhancement" type="button" aria-label="Copy shell block 1"><svg class="icon " aria-hidden="true" viewbox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"></path></svg><span>Copy</span></button></div><pre tabindex="0" aria-label="Shell; scroll horizontally for long lines"><code class="language-sh highlight" id="code-01">scp<span class="w"> </span>automatic-enroll.sh<span class="w"> </span>admin@&lt;gateway&gt;:~/
+</code></pre></div>
+</li>
+<li><p>On the gateway, as the tunnel account, test one connection:</p>
+<div class="code-block" data-language="sh"><div class="code-header" data-enhancement="true"><span class="code-label">SHELL</span><button class="copy-code enhancement" type="button" aria-label="Copy shell block 2"><svg class="icon " aria-hidden="true" viewbox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"></path></svg><span>Copy</span></button></div><pre tabindex="0" aria-label="Shell; scroll horizontally for long lines"><code class="language-sh highlight" id="code-02">sh<span class="w"> </span>~/automatic-enroll.sh<span class="w"> </span>--once
+</code></pre></div>
+<p>The script creates the gateway's own SSH key and device credential, reads its identity (for example MAC <code>00:1C:7F:CB:F4:60</code> becomes <code>gw7FCBF460</code>), enrolls and opens the tunnel. Press Ctrl+C when you have checked step 3.</p>
+</li>
+<li><p>In the portal, search for the gateway ID or host name. Check <strong>Connector online</strong>, then open the web UI and SSH.</p>
+</li>
+<li><p>Keep the tunnel running permanently (see <a href="#5-keep-the-tunnel-running">section 5</a>).</p>
+</li>
+<li><p>Delete the bundle from the gateway once enrollment works:</p>
+<div class="code-block" data-language="sh"><div class="code-header" data-enhancement="true"><span class="code-label">SHELL</span><button class="copy-code enhancement" type="button" aria-label="Copy shell block 3"><svg class="icon " aria-hidden="true" viewbox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"></path></svg><span>Copy</span></button></div><pre tabindex="0" aria-label="Shell; scroll horizontally for long lines"><code class="language-sh highlight" id="code-03">rm<span class="w"> </span>~/automatic-enroll.sh
+</code></pre></div>
+</li>
+</ol>
+<p>Running the bundle again on an enrolled gateway is safe. It keeps the same ID, ports and key, and replaces a connector that is still running from an earlier run. If the gateway lost its saved key, it keeps its ID once the old tunnel has been down for 2 minutes.</p>
+</section><section class="doc-subsection" data-search-section="" data-title="Individual bundle (one named gateway)" aria-labelledby="individual-bundle-one-named-gateway"><h3 id="individual-bundle-one-named-gateway" tabindex="-1">Individual bundle (one named gateway)<a class="heading-link" data-enhancement="true" href="#individual-bundle-one-named-gateway" aria-label="Link to Individual bundle (one named gateway)"><svg class="icon " aria-hidden="true" viewbox="0 0 24 24"><path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 1 1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" transform="translate(1 0)"></path></svg></a></h3>
+<p>Same steps, with the gateway-specific file:</p>
+<div class="code-block" data-language="sh"><div class="code-header" data-enhancement="true"><span class="code-label">SHELL</span><button class="copy-code enhancement" type="button" aria-label="Copy shell block 4"><svg class="icon " aria-hidden="true" viewbox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"></path></svg><span>Copy</span></button></div><pre tabindex="0" aria-label="Shell; scroll horizontally for long lines"><code class="language-sh highlight" id="code-04">sh<span class="w"> </span>~/&lt;gateway&gt;-enroll.sh<span class="w"> </span>--once
+</code></pre></div>
+<p>The gateway gets the ID the administrators defined in its profile.</p>
+</section></section><section class="doc-chapter" id="chapter-5-keep-the-tunnel-running" data-title="5. Keep the tunnel running" aria-labelledby="5-keep-the-tunnel-running"><div class="chapter-intro" data-search-section="" data-title="5. Keep the tunnel running"><h2 id="5-keep-the-tunnel-running" tabindex="-1" data-chapter="05">5. Keep the tunnel running<a class="heading-link" data-enhancement="true" href="#5-keep-the-tunnel-running" aria-label="Link to 5. Keep the tunnel running"><svg class="icon " aria-hidden="true" viewbox="0 0 24 24"><path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 1 1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" transform="translate(1 0)"></path></svg></a></h2>
+<p>The bundle installs everything under <code>~/.gateway-access/&lt;id&gt;/</code>. For the global bundle <code>&lt;id&gt;</code> is <code>automatic</code>; for an individual bundle it is the gateway ID. The tunnel must run at boot and restart if it stops.</p>
+<p>On a Linux gateway with systemd, create <code>/etc/systemd/system/gateway-access.service</code>. Replace <code>gwtunnel</code> with the tunnel account and <code>automatic</code> with the install folder:</p>
+<div class="code-block" data-language="ini"><div class="code-header" data-enhancement="true"><span class="code-label">SYSTEMD SERVICE · INI</span><button class="copy-code enhancement" type="button" aria-label="Copy systemd service · ini block 5"><svg class="icon " aria-hidden="true" viewbox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"></path></svg><span>Copy</span></button></div><pre tabindex="0" aria-label="Systemd Service · Ini; scroll horizontally for long lines"><code class="language-ini highlight" id="code-05"><span class="k">[Unit]</span>
+<span class="na">Description</span><span class="o">=</span><span class="s">Gateway Access tunnel</span>
+<span class="na">Wants</span><span class="o">=</span><span class="s">network-online.target</span>
+<span class="na">After</span><span class="o">=</span><span class="s">network-online.target</span>
+<span class="na">StartLimitIntervalSec</span><span class="o">=</span><span class="s">0</span>
+
+<span class="k">[Service]</span>
+<span class="na">User</span><span class="o">=</span><span class="s">gwtunnel</span>
+<span class="na">ExecStart</span><span class="o">=</span><span class="s">/bin/sh /home/gwtunnel/.gateway-access/automatic/gateway-enrollment.sh enroll --once /home/gwtunnel/.gateway-access/automatic/enrollment.profile</span>
+<span class="na">Restart</span><span class="o">=</span><span class="s">always</span>
+<span class="na">RestartSec</span><span class="o">=</span><span class="s">10s</span>
+
+<span class="k">[Install]</span>
+<span class="na">WantedBy</span><span class="o">=</span><span class="s">multi-user.target</span>
+</code></pre></div>
+<div class="code-block" data-language="sh"><div class="code-header" data-enhancement="true"><span class="code-label">SHELL</span><button class="copy-code enhancement" type="button" aria-label="Copy shell block 6"><svg class="icon " aria-hidden="true" viewbox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"></path></svg><span>Copy</span></button></div><pre tabindex="0" aria-label="Shell; scroll horizontally for long lines"><code class="language-sh highlight" id="code-06">sudo<span class="w"> </span>systemctl<span class="w"> </span>daemon-reload
+sudo<span class="w"> </span>systemctl<span class="w"> </span><span class="nb">enable</span><span class="w"> </span>--now<span class="w"> </span>gateway-access.service
+sudo<span class="w"> </span>journalctl<span class="w"> </span>-u<span class="w"> </span>gateway-access.service<span class="w"> </span>-f
+</code></pre></div>
+<p>On gateways without systemd, run the same <code>ExecStart</code> command with the platform's approved startup method. Ask the gateway platform team which one to use.</p>
+<p>Check the tunnel after a reboot: the portal should show <strong>Connector online</strong> within about a minute.</p>
+<p>To stop public-IP lookups (the connector asks ipify for the gateway's public address), set <code>GATEWAY_PUBLIC_IP_LOOKUP=off</code> for the service.</p>
+</div></section><section class="doc-chapter" id="chapter-6-revoke-a-gateway" data-title="6. Revoke a gateway" aria-labelledby="6-revoke-a-gateway"><div class="chapter-intro" data-search-section="" data-title="6. Revoke a gateway"><h2 id="6-revoke-a-gateway" tabindex="-1" data-chapter="06">6. Revoke a gateway<a class="heading-link" data-enhancement="true" href="#6-revoke-a-gateway" aria-label="Link to 6. Revoke a gateway"><svg class="icon " aria-hidden="true" viewbox="0 0 24 24"><path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 1 1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" transform="translate(1 0)"></path></svg></a></h2>
+<p>Revoke a gateway when it is decommissioned, replaced, or may be compromised. Revoking:</p>
+<ul>
+<li>blocks portal access to the gateway immediately;</li>
+<li>closes open web and SSH sessions;</li>
+<li>removes the gateway's key from the relay;</li>
+<li>stops the tunnel at the gateway's next check, within about a minute.</li>
+</ul>
+<p>From the gateway itself (no portal administrator rights needed):</p>
+<div class="code-block" data-language="sh"><div class="code-header" data-enhancement="true"><span class="code-label">SHELL</span><button class="copy-code enhancement" type="button" aria-label="Copy shell block 7"><svg class="icon " aria-hidden="true" viewbox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"></path></svg><span>Copy</span></button></div><pre tabindex="0" aria-label="Shell; scroll horizontally for long lines"><code class="language-sh highlight" id="code-07">sh<span class="w"> </span>~/.gateway-access/&lt;id&gt;/gateway-enrollment.sh<span class="w"> </span>unregister<span class="w"> </span>~/.gateway-access/&lt;id&gt;/enrollment.profile
+</code></pre></div>
+<p>Or ask a portal administrator to click the gateway's label, then <strong>Unregister…</strong>.</p>
+<p>If the script says the portal could not finish relay key cleanup, run it again later. The gateway is already blocked.</p>
+<p>When you decommission the hardware, also stop and disable the service, then remove <code>~/.gateway-access</code> and <code>~/.ssh/gateway-access-*</code> from the tunnel account.</p>
+</div></section><section class="doc-chapter" id="chapter-7-re-enroll-a-gateway" data-title="7. Re-enroll a gateway" aria-labelledby="7-re-enroll-a-gateway"><div class="chapter-intro" data-search-section="" data-title="7. Re-enroll a gateway"><h2 id="7-re-enroll-a-gateway" tabindex="-1" data-chapter="07">7. Re-enroll a gateway<a class="heading-link" data-enhancement="true" href="#7-re-enroll-a-gateway" aria-label="Link to 7. Re-enroll a gateway"><svg class="icon " aria-hidden="true" viewbox="0 0 24 24"><path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 1 1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" transform="translate(1 0)"></path></svg></a></h2>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Situation / What to do table; scroll horizontally if needed"><table data-columns="2">
+<thead>
+<tr>
+<th scope="col">Situation</th>
+<th scope="col">What to do</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>The gateway was rebooted or lost connectivity</td>
+<td>Nothing. The tunnel reconnects by itself.</td>
+</tr>
+<tr>
+<td>The service was stopped</td>
+<td>Start the service again, or rerun the bundle.</td>
+</tr>
+<tr>
+<td>The gateway was revoked and should come back</td>
+<td>Ask the portal administrators. Either they give you a new individual bundle (<strong>Prepare re-enrollment</strong>), or, if global re-enrollment is allowed, you rerun a current global bundle on the gateway. The old credentials never work again.</td>
+</tr>
+<tr>
+<td>The gateway was replaced with new hardware</td>
+<td>Enroll the new device as a new gateway, and ask the administrators to unregister and remove the old one.</td>
+</tr>
+</tbody></table></div>
+</div></section><section class="doc-chapter" id="chapter-8-troubleshooting" data-title="8. Troubleshooting" aria-labelledby="8-troubleshooting"><div class="chapter-intro" data-search-section="" data-title="8. Troubleshooting"><h2 id="8-troubleshooting" tabindex="-1" data-chapter="08">8. Troubleshooting<a class="heading-link" data-enhancement="true" href="#8-troubleshooting" aria-label="Link to 8. Troubleshooting"><svg class="icon " aria-hidden="true" viewbox="0 0 24 24"><path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 1 1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" transform="translate(1 0)"></path></svg></a></h2>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Message on the gateway / Cause and fix table; scroll horizontally if needed"><table data-columns="2">
+<thead>
+<tr>
+<th scope="col">Message on the gateway</th>
+<th scope="col">Cause and fix</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>Gateway enrollment could not reach the portal</code></td>
+<td>No route to the enrollment URL, a firewall block, or a proxy in the way. Test with <code>curl -v https://&lt;enrollment-url&gt;</code>.</td>
+</tr>
+<tr>
+<td><code>… (HTTP 401)</code></td>
+<td>Bundle expired, revoked or replaced. Ask for a current bundle.</td>
+</tr>
+<tr>
+<td><code>… (HTTP 409)</code>, "identity settings changed"</td>
+<td>The administrators changed the identity settings. Ask for a newly generated global bundle.</td>
+</tr>
+<tr>
+<td><code>… (HTTP 409)</code>, "key is already bound"</td>
+<td>The gateway's key belongs to another enrollment. Don't copy keys between gateways; contact the administrators.</td>
+</tr>
+<tr>
+<td><code>… (HTTP 409)</code>, "still connected with its previous key"</td>
+<td>The gateway lost its saved key while its old tunnel is still up. Stop the other connector (or wait for the tunnel to drop), wait 2 minutes, run the bundle again.</td>
+</tr>
+<tr>
+<td><code>… (HTTP 410)</code></td>
+<td>The gateway was revoked. See <a href="#7-re-enroll-a-gateway">section 7</a>.</td>
+</tr>
+<tr>
+<td><code>REMOTE HOST IDENTIFICATION HAS CHANGED</code> right after enrollment</td>
+<td>The relay address in the portal points to the gateway itself (for example <code>127.0.0.1</code>). Ask the administrators to set a relay address the gateways can reach.</td>
+</tr>
+<tr>
+<td><code>… (HTTP 502)</code> "Relay key installation failed"</td>
+<td>Problem on the relay side. Report it to the portal administrators, then rerun.</td>
+</tr>
+<tr>
+<td><code>MAC address unavailable on Mgmt</code> / <code>IPv4 address unavailable</code></td>
+<td>The identity interface is missing or has no address. Fix the interface, or ask which interface to use.</td>
+</tr>
+<tr>
+<td><code>Gateway enrollment revoked or rejected</code> while running</td>
+<td>The gateway was unregistered or its token was replaced.</td>
+</tr>
+</tbody></table></div>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Problem in the portal / What to check table; scroll horizontally if needed"><table data-columns="2">
+<thead>
+<tr>
+<th scope="col">Problem in the portal</th>
+<th scope="col">What to check</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>Open web UI</strong> shows "Gateway HTTPS unavailable"</td>
+<td>The connector is offline, or the gateway's HTTPS certificate changed. Ask an administrator to check <strong>HTTPS certificate</strong>.</td>
+</tr>
+<tr>
+<td>SSH says "credentials, or host key rejected"</td>
+<td>Wrong Linux username or password. If the gateway's SSH host key changed (for example after a reinstall), it must be enrolled again.</td>
+</tr>
+<tr>
+<td>SSH shows <strong>Disconnected</strong> right after <strong>Connect</strong></td>
+<td>You may already have 10 terminals open (the per-user limit); close some. Otherwise check that the gateway shows <strong>Connector online</strong>.</td>
+</tr>
+<tr>
+<td>The gateway is not in the list</td>
+<td>Search by ID, host name or IP. Unregistered gateways stay listed as <strong>Unregistered</strong> until an administrator removes them.</td>
+</tr>
+<tr>
+<td>The browser warns about the certificate</td>
+<td>The portal uses a self-signed certificate until the administrators install their own. Check with them before accepting it.</td>
+</tr>
+</tbody></table></div>
+</div></section></article>
+    <footer class="doc-footer"><div><div class="footer-brand">Gateway Access</div><p>Deployment team guide · Complete source</p></div><a class="back-to-top" href="#gateway-access--deployment-team-guide">Back to top <svg class="icon " aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20V4m-6 6 6-6 6 6"/></svg></a></footer>
+  </main>
+  <aside class="right-rail" aria-label="Section navigation and document tools">
+    <p id="section-nav-title" class="rail-kicker">IN THIS GUIDE</p>
+    <nav id="section-nav" aria-label="Subsections"><a href="#1-sign-in">Sign in</a><a href="#4-deploy-a-gateway">Deploy a gateway</a><a href="#8-troubleshooting">Troubleshooting</a></nav>
+    <div class="rail-meta"><p><strong id="reading-percent">0%</strong> through the guide</p><button class="rail-action enhancement" data-print type="button"><svg class="icon " aria-hidden="true" viewBox="0 0 24 24"><path d="M6 9V3h12v6M6 17H3v-8h18v8h-3M6 14h12v7H6Z"/><path d="M17 12h1"/></svg>Print guide</button><a class="rail-action" href="data:text/markdown;charset=utf-8;base64,IyBHYXRld2F5IEFjY2VzcyDigJMgRGVwbG95bWVudCB0ZWFtIGd1aWRlCgpUaGlzIGd1aWRlIGlzIGZvciB0aGUgdGVhbSB0aGF0IGRlcGxveXMgZ2F0ZXdheXMgYW5kIHVzZXMgdGhlIHBvcnRhbCB0byByZWFjaCB0aGVtLiBQb3J0YWwgaW5zdGFsbGF0aW9uIGFuZCBjb25maWd1cmF0aW9uIGFyZSBpbiBbYWRtaW4tZ3VpZGUubWRdKGFkbWluLWd1aWRlLm1kKS4KCkdhdGV3YXkgQWNjZXNzIGlzIGEgc2Vjb25kLCBpbmRlcGVuZGVudCB3YXkgaW50byBhIGdhdGV3YXkuIFRoZSBnYXRld2F5IGtlZXBzIGFuIG91dGJvdW5kIFNTSCB0dW5uZWwgdG8gdGhlIGNvbXBhbnkgcmVsYXkuIFRocm91Z2ggdGhlIHBvcnRhbCB5b3UgY2FuIG9wZW4gdGhlIGdhdGV3YXkncyB3ZWIgVUkgb3IgYW4gU1NIIHRlcm1pbmFsLCB3aXRob3V0IGluYm91bmQgYWNjZXNzIHRvIHRoZSBzaXRlLgoKIyMgMS4gU2lnbiBpbgoKMS4gT3BlbiB0aGUgcG9ydGFsIGFkZHJlc3MgeW91IHJlY2VpdmVkIGZyb20gdGhlIHBvcnRhbCBhZG1pbmlzdHJhdG9ycywgZm9yIGV4YW1wbGUgYGh0dHBzOi8vcG9ydGFsLmV4YW1wbGUuY29tYC4KMi4gU2lnbiBpbiB3aXRoIHlvdXIgcG9ydGFsIHVzZXJuYW1lIGFuZCBwYXNzd29yZC4KMy4gVGhlIGZpcnN0IHRpbWUsIHRoZSBwb3J0YWwgbWF5IGFzayB5b3UgdG8gc2V0IHVwICoqdHdvLXN0ZXAgdmVyaWZpY2F0aW9uKio6CiAgIC0gT3BlbiAqKkFjY291bnQg4oaSIFNldCB1cCB0d28tc3RlcCB2ZXJpZmljYXRpb24qKi4KICAgLSBJbiBNaWNyb3NvZnQgQXV0aGVudGljYXRvciAob3IgYW5vdGhlciBhdXRoZW50aWNhdG9yIGFwcCksIGFkZCBhbiBhY2NvdW50IGFuZCBlbnRlciB0aGUgc2V0dXAga2V5IHNob3duLgogICAtIFR5cGUgdGhlIDYtZGlnaXQgY29kZSB0byBmaW5pc2guCgogICBGcm9tIHRoZW4gb24sIGV2ZXJ5IHNpZ24taW4gYXNrcyBmb3IgYSBjb2RlIGZyb20gdGhlIGFwcC4KNC4gWW91IGFyZSBzaWduZWQgb3V0IGFmdGVyIDE1IG1pbnV0ZXMgd2l0aG91dCBhY3Rpdml0eSBhbmQgYWZ0ZXIgOCBob3VycyBhdCBtb3N0LiBXb3JraW5nIGluIGEgZ2F0ZXdheSdzIHdlYiBVSSBvciBTU0ggdGVybWluYWwgY291bnRzIGFzIGFjdGl2aXR5LgoKSWYgeW91IGxvc2UgeW91ciBwaG9uZSwgYXNrIGEgcG9ydGFsIGFkbWluaXN0cmF0b3IgdG8gcmVzZXQgeW91ciB0d28tc3RlcCB2ZXJpZmljYXRpb24uICoqQWNjb3VudCoqIGFsc28gbGlzdHMgeW91ciBhY3RpdmUgc2Vzc2lvbnM7IHVzZSAqKlNpZ24gb3V0IG90aGVyIHNlc3Npb25zKiogaWYgeW91IGZvcmdvdCB0byBzaWduIG91dCBzb21ld2hlcmUuCgojIyAyLiBGaW5kIGFuZCBvcGVuIGEgZ2F0ZXdheQoKVGhlICoqR2F0ZXdheXMqKiBwYWdlIGxpc3RzIDUwIGdhdGV3YXlzIHBlciBwYWdlLiBTZWFyY2ggYnkgbGFiZWwsIGdhdGV3YXkgSUQsIGhvc3QgbmFtZSBvciBJUCBhZGRyZXNzLgoKfCBCdXR0b24gfCBXaGF0IGl0IGRvZXMgfAp8IC0tLSB8IC0tLSB8CnwgKipPcGVuIHdlYiBVSSoqIHwgT3BlbnMgdGhlIGdhdGV3YXkncyB3ZWIgaW50ZXJmYWNlIChmb3IgZXhhbXBsZSB0aGUgR2FpYSBQb3J0YWwpIGluIGEgbmV3IHRhYiBhdCBgaHR0cHM6Ly88cG9ydGFsPjo8cG9ydD5gLiBTaWduIGluIHdpdGggdGhlIGdhdGV3YXkncyBvd24gY3JlZGVudGlhbHMuIHwKfCAqKk9wZW4gU1NIKiogfCBPcGVucyBhIHRlcm1pbmFsIGluIHRoZSBicm93c2VyLiBFbnRlciB0aGUgZ2F0ZXdheSdzIExpbnV4IHVzZXJuYW1lIGFuZCBwYXNzd29yZC4gVGhlIHBvcnRhbCBjaGVja3MgdGhlIGdhdGV3YXkncyBTU0ggaG9zdCBrZXkgYXV0b21hdGljYWxseS4gfAp8IExhYmVsIHwgRm9yIGFkbWluaXN0cmF0b3JzOiBvcGVucyAqKk1hbmFnZSBnYXRld2F5Kiogd2l0aCBzdGF0dXMsIGxhYmVsLCBIVFRQUyBjZXJ0aWZpY2F0ZSBhbmQgdW5yZWdpc3Rlci4gSG92ZXIgdG8gc2VlIHRoZSBnYXRld2F5IElELiB8CgpUaGUgYmFkZ2VzIGluIHRoZSAqKlN0YXR1cyoqIGNvbHVtbjoKCnwgQmFkZ2UgfCBNZWFuaW5nIHwKfCAtLS0gfCAtLS0gfAp8ICoqQ29ubmVjdG9yIG9ubGluZSoqIHwgVGhlIGdhdGV3YXkgY2hlY2tlZCBpbiB3aXRoaW4gdGhlIGxhc3QgbWludXRlLiB8CnwgKipMYXN0IHNlZW4g4oCmIGFnbyoqIHwgVGhlIHR1bm5lbCBpcyBkb3duIG9yIHRoZSBnYXRld2F5IGxvc3QgY29ubmVjdGl2aXR5LiB8CnwgKipXYWl0aW5nIGZvciBjb25uZWN0b3IqKiB8IEVucm9sbGVkLCBidXQgbm8gY2hlY2staW4gc2luY2UgdGhlIHBvcnRhbCBsYXN0IHJlc3RhcnRlZC4gfAp8ICoqRW5yb2xsbWVudCBwZW5kaW5nKiogfCBFbnJvbGxtZW50IHN0YXJ0ZWQgYnV0IGRpZCBub3QgZmluaXNoLiBSZXJ1biB0aGUgYnVuZGxlIG9uIHRoZSBnYXRld2F5LiB8CnwgKipVbnJlZ2lzdGVyZWQqKiB8IEFjY2VzcyBpcyByZXZva2VkLiB8CnwgKipUdW5uZWwgdXAqKiAvICoqVHVubmVsIGRvd24g4oCmKiogfCBXaGV0aGVyIHRoZSByZWxheSBob2xkcyB0aGUgZ2F0ZXdheSdzIHR1bm5lbCwgYW5kIGZvciBob3cgbG9uZyBpdCBoYXMgYmVlbiBkb3duLiB8CgojIyAzLiBCZWZvcmUgeW91IGRlcGxveSBhIGdhdGV3YXkKCkNoZWNrIHRoZSBmb2xsb3dpbmc6CgotIFsgXSAqKkJ1bmRsZS4qKiBZb3UgaGF2ZSB0aGUgZW5yb2xsbWVudCBidW5kbGUgZnJvbSB0aGUgcG9ydGFsIGFkbWluaXN0cmF0b3JzIChgYXV0b21hdGljLWVucm9sbC5zaGAgZm9yIHRoZSBnbG9iYWwgcm9sbG91dCwgb3IgYDxnYXRld2F5Pi1lbnJvbGwuc2hgIGZvciBhIHNpbmdsZSBnYXRld2F5KSwgYW5kIGl0IGhhc24ndCBleHBpcmVkLiBHbG9iYWwgYnVuZGxlcyBhcmUgdmFsaWQgZm9yIDHigJM5MCBkYXlzLgotIFsgXSAqKk91dGJvdW5kIGFjY2Vzcy4qKiBUaGUgZ2F0ZXdheSBjYW4gcmVhY2g6CiAgLSB0aGUgZW5yb2xsbWVudCBVUkwgKEhUVFBTLCBmb3IgZXhhbXBsZSBgZW5yb2xsLmV4YW1wbGUuY29tOjE4NDQ0YCk7CiAgLSB0aGUgcmVsYXkgb24gU1NIIHBvcnQgMjIuCi0gWyBdICoqVG9vbHMuKiogVGhlIGdhdGV3YXkgaGFzIGBzc2hgLCBgc3NoLWtleWdlbmAsIGBiYXNlNjRgLCBhbmQgYGN1cmxgIChvciBgY3VybF9jbGlgIG9uIEdhaWEpLgotIFsgXSAqKkludGVyZmFjZS4qKiBGb3IgdGhlIGdsb2JhbCBidW5kbGUsIHRoZSBnYXRld2F5IGhhcyB0aGUgaWRlbnRpdHkgaW50ZXJmYWNlIHRoZSBhZG1pbmlzdHJhdG9ycyBjaG9zZSAobm9ybWFsbHkgYE1nbXRgKSB3aXRoIGFuIGFkZHJlc3MuCi0gWyBdICoqQWNjb3VudC4qKiBZb3Uga25vdyB3aGljaCBMaW51eCBhY2NvdW50IHdpbGwgcnVuIHRoZSB0dW5uZWwuIEFsd2F5cyB1c2UgdGhlIHNhbWUgYWNjb3VudCBvbiB0aGF0IGdhdGV3YXk7IGl0cyBrZXlzIGFyZSBzdG9yZWQgaW4gdGhhdCBhY2NvdW50J3MgaG9tZSBkaXJlY3RvcnkuCgoqKkhhbmRsaW5nIHRoZSBidW5kbGUuKiogQSBidW5kbGUgY29udGFpbnMgYW4gZW5yb2xsbWVudCBzZWNyZXQ6CgotIFRyYW5zZmVyIGl0IG9ubHkgb3ZlciBTQ1AvU0ZUUCBvciBhbiBhcHByb3ZlZCBlbmNyeXB0ZWQgY2hhbm5lbC4gTmV2ZXIgdXNlIGVtYWlsLCBjaGF0IG9yIFVTQiBzdGlja3MgeW91IGRvbid0IGNvbnRyb2wuCi0gRG8gbm90IGNvcHkgdGhlIGB+Ly5nYXRld2F5LWFjY2Vzc2Agb3IgYH4vLnNzaC9nYXRld2F5LWFjY2Vzcy0qYCBmaWxlcyBmcm9tIG9uZSBnYXRld2F5IHRvIGFub3RoZXIuIEVhY2ggZ2F0ZXdheSBtdXN0IGNyZWF0ZSBpdHMgb3duIGtleS4KCiMjIDQuIERlcGxveSBhIGdhdGV3YXkKCiMjIyBHbG9iYWwgYnVuZGxlIChtb3N0IGdhdGV3YXlzKQoKMS4gQ29weSB0aGUgYnVuZGxlIHRvIHRoZSBnYXRld2F5OgoKICAgYGBgc2gKICAgc2NwIGF1dG9tYXRpYy1lbnJvbGwuc2ggYWRtaW5APGdhdGV3YXk+On4vCiAgIGBgYAoKMi4gT24gdGhlIGdhdGV3YXksIGFzIHRoZSB0dW5uZWwgYWNjb3VudCwgdGVzdCBvbmUgY29ubmVjdGlvbjoKCiAgIGBgYHNoCiAgIHNoIH4vYXV0b21hdGljLWVucm9sbC5zaCAtLW9uY2UKICAgYGBgCgogICBUaGUgc2NyaXB0IGNyZWF0ZXMgdGhlIGdhdGV3YXkncyBvd24gU1NIIGtleSBhbmQgZGV2aWNlIGNyZWRlbnRpYWwsIHJlYWRzIGl0cyBpZGVudGl0eSAoZm9yIGV4YW1wbGUgTUFDIGAwMDoxQzo3RjpDQjpGNDo2MGAgYmVjb21lcyBgZ3c3RkNCRjQ2MGApLCBlbnJvbGxzIGFuZCBvcGVucyB0aGUgdHVubmVsLiBQcmVzcyBDdHJsK0Mgd2hlbiB5b3UgaGF2ZSBjaGVja2VkIHN0ZXAgMy4KMy4gSW4gdGhlIHBvcnRhbCwgc2VhcmNoIGZvciB0aGUgZ2F0ZXdheSBJRCBvciBob3N0IG5hbWUuIENoZWNrICoqQ29ubmVjdG9yIG9ubGluZSoqLCB0aGVuIG9wZW4gdGhlIHdlYiBVSSBhbmQgU1NILgo0LiBLZWVwIHRoZSB0dW5uZWwgcnVubmluZyBwZXJtYW5lbnRseSAoc2VlIFtzZWN0aW9uIDVdKCM1LWtlZXAtdGhlLXR1bm5lbC1ydW5uaW5nKSkuCjUuIERlbGV0ZSB0aGUgYnVuZGxlIGZyb20gdGhlIGdhdGV3YXkgb25jZSBlbnJvbGxtZW50IHdvcmtzOgoKICAgYGBgc2gKICAgcm0gfi9hdXRvbWF0aWMtZW5yb2xsLnNoCiAgIGBgYAoKUnVubmluZyB0aGUgYnVuZGxlIGFnYWluIG9uIGFuIGVucm9sbGVkIGdhdGV3YXkgaXMgc2FmZS4gSXQga2VlcHMgdGhlIHNhbWUgSUQsIHBvcnRzIGFuZCBrZXksIGFuZCByZXBsYWNlcyBhIGNvbm5lY3RvciB0aGF0IGlzIHN0aWxsIHJ1bm5pbmcgZnJvbSBhbiBlYXJsaWVyIHJ1bi4gSWYgdGhlIGdhdGV3YXkgbG9zdCBpdHMgc2F2ZWQga2V5LCBpdCBrZWVwcyBpdHMgSUQgb25jZSB0aGUgb2xkIHR1bm5lbCBoYXMgYmVlbiBkb3duIGZvciAyIG1pbnV0ZXMuCgojIyMgSW5kaXZpZHVhbCBidW5kbGUgKG9uZSBuYW1lZCBnYXRld2F5KQoKU2FtZSBzdGVwcywgd2l0aCB0aGUgZ2F0ZXdheS1zcGVjaWZpYyBmaWxlOgoKYGBgc2gKc2ggfi88Z2F0ZXdheT4tZW5yb2xsLnNoIC0tb25jZQpgYGAKClRoZSBnYXRld2F5IGdldHMgdGhlIElEIHRoZSBhZG1pbmlzdHJhdG9ycyBkZWZpbmVkIGluIGl0cyBwcm9maWxlLgoKIyMgNS4gS2VlcCB0aGUgdHVubmVsIHJ1bm5pbmcKClRoZSBidW5kbGUgaW5zdGFsbHMgZXZlcnl0aGluZyB1bmRlciBgfi8uZ2F0ZXdheS1hY2Nlc3MvPGlkPi9gLiBGb3IgdGhlIGdsb2JhbCBidW5kbGUgYDxpZD5gIGlzIGBhdXRvbWF0aWNgOyBmb3IgYW4gaW5kaXZpZHVhbCBidW5kbGUgaXQgaXMgdGhlIGdhdGV3YXkgSUQuIFRoZSB0dW5uZWwgbXVzdCBydW4gYXQgYm9vdCBhbmQgcmVzdGFydCBpZiBpdCBzdG9wcy4KCk9uIGEgTGludXggZ2F0ZXdheSB3aXRoIHN5c3RlbWQsIGNyZWF0ZSBgL2V0Yy9zeXN0ZW1kL3N5c3RlbS9nYXRld2F5LWFjY2Vzcy5zZXJ2aWNlYC4gUmVwbGFjZSBgZ3d0dW5uZWxgIHdpdGggdGhlIHR1bm5lbCBhY2NvdW50IGFuZCBgYXV0b21hdGljYCB3aXRoIHRoZSBpbnN0YWxsIGZvbGRlcjoKCmBgYGluaQpbVW5pdF0KRGVzY3JpcHRpb249R2F0ZXdheSBBY2Nlc3MgdHVubmVsCldhbnRzPW5ldHdvcmstb25saW5lLnRhcmdldApBZnRlcj1uZXR3b3JrLW9ubGluZS50YXJnZXQKU3RhcnRMaW1pdEludGVydmFsU2VjPTAKCltTZXJ2aWNlXQpVc2VyPWd3dHVubmVsCkV4ZWNTdGFydD0vYmluL3NoIC9ob21lL2d3dHVubmVsLy5nYXRld2F5LWFjY2Vzcy9hdXRvbWF0aWMvZ2F0ZXdheS1lbnJvbGxtZW50LnNoIGVucm9sbCAtLW9uY2UgL2hvbWUvZ3d0dW5uZWwvLmdhdGV3YXktYWNjZXNzL2F1dG9tYXRpYy9lbnJvbGxtZW50LnByb2ZpbGUKUmVzdGFydD1hbHdheXMKUmVzdGFydFNlYz0xMHMKCltJbnN0YWxsXQpXYW50ZWRCeT1tdWx0aS11c2VyLnRhcmdldApgYGAKCmBgYHNoCnN1ZG8gc3lzdGVtY3RsIGRhZW1vbi1yZWxvYWQKc3VkbyBzeXN0ZW1jdGwgZW5hYmxlIC0tbm93IGdhdGV3YXktYWNjZXNzLnNlcnZpY2UKc3VkbyBqb3VybmFsY3RsIC11IGdhdGV3YXktYWNjZXNzLnNlcnZpY2UgLWYKYGBgCgpPbiBnYXRld2F5cyB3aXRob3V0IHN5c3RlbWQsIHJ1biB0aGUgc2FtZSBgRXhlY1N0YXJ0YCBjb21tYW5kIHdpdGggdGhlIHBsYXRmb3JtJ3MgYXBwcm92ZWQgc3RhcnR1cCBtZXRob2QuIEFzayB0aGUgZ2F0ZXdheSBwbGF0Zm9ybSB0ZWFtIHdoaWNoIG9uZSB0byB1c2UuCgpDaGVjayB0aGUgdHVubmVsIGFmdGVyIGEgcmVib290OiB0aGUgcG9ydGFsIHNob3VsZCBzaG93ICoqQ29ubmVjdG9yIG9ubGluZSoqIHdpdGhpbiBhYm91dCBhIG1pbnV0ZS4KClRvIHN0b3AgcHVibGljLUlQIGxvb2t1cHMgKHRoZSBjb25uZWN0b3IgYXNrcyBpcGlmeSBmb3IgdGhlIGdhdGV3YXkncyBwdWJsaWMgYWRkcmVzcyksIHNldCBgR0FURVdBWV9QVUJMSUNfSVBfTE9PS1VQPW9mZmAgZm9yIHRoZSBzZXJ2aWNlLgoKIyMgNi4gUmV2b2tlIGEgZ2F0ZXdheQoKUmV2b2tlIGEgZ2F0ZXdheSB3aGVuIGl0IGlzIGRlY29tbWlzc2lvbmVkLCByZXBsYWNlZCwgb3IgbWF5IGJlIGNvbXByb21pc2VkLiBSZXZva2luZzoKCi0gYmxvY2tzIHBvcnRhbCBhY2Nlc3MgdG8gdGhlIGdhdGV3YXkgaW1tZWRpYXRlbHk7Ci0gY2xvc2VzIG9wZW4gd2ViIGFuZCBTU0ggc2Vzc2lvbnM7Ci0gcmVtb3ZlcyB0aGUgZ2F0ZXdheSdzIGtleSBmcm9tIHRoZSByZWxheTsKLSBzdG9wcyB0aGUgdHVubmVsIGF0IHRoZSBnYXRld2F5J3MgbmV4dCBjaGVjaywgd2l0aGluIGFib3V0IGEgbWludXRlLgoKRnJvbSB0aGUgZ2F0ZXdheSBpdHNlbGYgKG5vIHBvcnRhbCBhZG1pbmlzdHJhdG9yIHJpZ2h0cyBuZWVkZWQpOgoKYGBgc2gKc2ggfi8uZ2F0ZXdheS1hY2Nlc3MvPGlkPi9nYXRld2F5LWVucm9sbG1lbnQuc2ggdW5yZWdpc3RlciB+Ly5nYXRld2F5LWFjY2Vzcy88aWQ+L2Vucm9sbG1lbnQucHJvZmlsZQpgYGAKCk9yIGFzayBhIHBvcnRhbCBhZG1pbmlzdHJhdG9yIHRvIGNsaWNrIHRoZSBnYXRld2F5J3MgbGFiZWwsIHRoZW4gKipVbnJlZ2lzdGVy4oCmKiouCgpJZiB0aGUgc2NyaXB0IHNheXMgdGhlIHBvcnRhbCBjb3VsZCBub3QgZmluaXNoIHJlbGF5IGtleSBjbGVhbnVwLCBydW4gaXQgYWdhaW4gbGF0ZXIuIFRoZSBnYXRld2F5IGlzIGFscmVhZHkgYmxvY2tlZC4KCldoZW4geW91IGRlY29tbWlzc2lvbiB0aGUgaGFyZHdhcmUsIGFsc28gc3RvcCBhbmQgZGlzYWJsZSB0aGUgc2VydmljZSwgdGhlbiByZW1vdmUgYH4vLmdhdGV3YXktYWNjZXNzYCBhbmQgYH4vLnNzaC9nYXRld2F5LWFjY2Vzcy0qYCBmcm9tIHRoZSB0dW5uZWwgYWNjb3VudC4KCiMjIDcuIFJlLWVucm9sbCBhIGdhdGV3YXkKCnwgU2l0dWF0aW9uIHwgV2hhdCB0byBkbyB8CnwgLS0tIHwgLS0tIHwKfCBUaGUgZ2F0ZXdheSB3YXMgcmVib290ZWQgb3IgbG9zdCBjb25uZWN0aXZpdHkgfCBOb3RoaW5nLiBUaGUgdHVubmVsIHJlY29ubmVjdHMgYnkgaXRzZWxmLiB8CnwgVGhlIHNlcnZpY2Ugd2FzIHN0b3BwZWQgfCBTdGFydCB0aGUgc2VydmljZSBhZ2Fpbiwgb3IgcmVydW4gdGhlIGJ1bmRsZS4gfAp8IFRoZSBnYXRld2F5IHdhcyByZXZva2VkIGFuZCBzaG91bGQgY29tZSBiYWNrIHwgQXNrIHRoZSBwb3J0YWwgYWRtaW5pc3RyYXRvcnMuIEVpdGhlciB0aGV5IGdpdmUgeW91IGEgbmV3IGluZGl2aWR1YWwgYnVuZGxlICgqKlByZXBhcmUgcmUtZW5yb2xsbWVudCoqKSwgb3IsIGlmIGdsb2JhbCByZS1lbnJvbGxtZW50IGlzIGFsbG93ZWQsIHlvdSByZXJ1biBhIGN1cnJlbnQgZ2xvYmFsIGJ1bmRsZSBvbiB0aGUgZ2F0ZXdheS4gVGhlIG9sZCBjcmVkZW50aWFscyBuZXZlciB3b3JrIGFnYWluLiB8CnwgVGhlIGdhdGV3YXkgd2FzIHJlcGxhY2VkIHdpdGggbmV3IGhhcmR3YXJlIHwgRW5yb2xsIHRoZSBuZXcgZGV2aWNlIGFzIGEgbmV3IGdhdGV3YXksIGFuZCBhc2sgdGhlIGFkbWluaXN0cmF0b3JzIHRvIHVucmVnaXN0ZXIgYW5kIHJlbW92ZSB0aGUgb2xkIG9uZS4gfAoKIyMgOC4gVHJvdWJsZXNob290aW5nCgp8IE1lc3NhZ2Ugb24gdGhlIGdhdGV3YXkgfCBDYXVzZSBhbmQgZml4IHwKfCAtLS0gfCAtLS0gfAp8IGBHYXRld2F5IGVucm9sbG1lbnQgY291bGQgbm90IHJlYWNoIHRoZSBwb3J0YWxgIHwgTm8gcm91dGUgdG8gdGhlIGVucm9sbG1lbnQgVVJMLCBhIGZpcmV3YWxsIGJsb2NrLCBvciBhIHByb3h5IGluIHRoZSB3YXkuIFRlc3Qgd2l0aCBgY3VybCAtdiBodHRwczovLzxlbnJvbGxtZW50LXVybD5gLiB8CnwgYOKApiAoSFRUUCA0MDEpYCB8IEJ1bmRsZSBleHBpcmVkLCByZXZva2VkIG9yIHJlcGxhY2VkLiBBc2sgZm9yIGEgY3VycmVudCBidW5kbGUuIHwKfCBg4oCmIChIVFRQIDQwOSlgLCAiaWRlbnRpdHkgc2V0dGluZ3MgY2hhbmdlZCIgfCBUaGUgYWRtaW5pc3RyYXRvcnMgY2hhbmdlZCB0aGUgaWRlbnRpdHkgc2V0dGluZ3MuIEFzayBmb3IgYSBuZXdseSBnZW5lcmF0ZWQgZ2xvYmFsIGJ1bmRsZS4gfAp8IGDigKYgKEhUVFAgNDA5KWAsICJrZXkgaXMgYWxyZWFkeSBib3VuZCIgfCBUaGUgZ2F0ZXdheSdzIGtleSBiZWxvbmdzIHRvIGFub3RoZXIgZW5yb2xsbWVudC4gRG9uJ3QgY29weSBrZXlzIGJldHdlZW4gZ2F0ZXdheXM7IGNvbnRhY3QgdGhlIGFkbWluaXN0cmF0b3JzLiB8CnwgYOKApiAoSFRUUCA0MDkpYCwgInN0aWxsIGNvbm5lY3RlZCB3aXRoIGl0cyBwcmV2aW91cyBrZXkiIHwgVGhlIGdhdGV3YXkgbG9zdCBpdHMgc2F2ZWQga2V5IHdoaWxlIGl0cyBvbGQgdHVubmVsIGlzIHN0aWxsIHVwLiBTdG9wIHRoZSBvdGhlciBjb25uZWN0b3IgKG9yIHdhaXQgZm9yIHRoZSB0dW5uZWwgdG8gZHJvcCksIHdhaXQgMiBtaW51dGVzLCBydW4gdGhlIGJ1bmRsZSBhZ2Fpbi4gfAp8IGDigKYgKEhUVFAgNDEwKWAgfCBUaGUgZ2F0ZXdheSB3YXMgcmV2b2tlZC4gU2VlIFtzZWN0aW9uIDddKCM3LXJlLWVucm9sbC1hLWdhdGV3YXkpLiB8CnwgYFJFTU9URSBIT1NUIElERU5USUZJQ0FUSU9OIEhBUyBDSEFOR0VEYCByaWdodCBhZnRlciBlbnJvbGxtZW50IHwgVGhlIHJlbGF5IGFkZHJlc3MgaW4gdGhlIHBvcnRhbCBwb2ludHMgdG8gdGhlIGdhdGV3YXkgaXRzZWxmIChmb3IgZXhhbXBsZSBgMTI3LjAuMC4xYCkuIEFzayB0aGUgYWRtaW5pc3RyYXRvcnMgdG8gc2V0IGEgcmVsYXkgYWRkcmVzcyB0aGUgZ2F0ZXdheXMgY2FuIHJlYWNoLiB8CnwgYOKApiAoSFRUUCA1MDIpYCAiUmVsYXkga2V5IGluc3RhbGxhdGlvbiBmYWlsZWQiIHwgUHJvYmxlbSBvbiB0aGUgcmVsYXkgc2lkZS4gUmVwb3J0IGl0IHRvIHRoZSBwb3J0YWwgYWRtaW5pc3RyYXRvcnMsIHRoZW4gcmVydW4uIHwKfCBgTUFDIGFkZHJlc3MgdW5hdmFpbGFibGUgb24gTWdtdGAgLyBgSVB2NCBhZGRyZXNzIHVuYXZhaWxhYmxlYCB8IFRoZSBpZGVudGl0eSBpbnRlcmZhY2UgaXMgbWlzc2luZyBvciBoYXMgbm8gYWRkcmVzcy4gRml4IHRoZSBpbnRlcmZhY2UsIG9yIGFzayB3aGljaCBpbnRlcmZhY2UgdG8gdXNlLiB8CnwgYEdhdGV3YXkgZW5yb2xsbWVudCByZXZva2VkIG9yIHJlamVjdGVkYCB3aGlsZSBydW5uaW5nIHwgVGhlIGdhdGV3YXkgd2FzIHVucmVnaXN0ZXJlZCBvciBpdHMgdG9rZW4gd2FzIHJlcGxhY2VkLiB8Cgp8IFByb2JsZW0gaW4gdGhlIHBvcnRhbCB8IFdoYXQgdG8gY2hlY2sgfAp8IC0tLSB8IC0tLSB8CnwgKipPcGVuIHdlYiBVSSoqIHNob3dzICJHYXRld2F5IEhUVFBTIHVuYXZhaWxhYmxlIiB8IFRoZSBjb25uZWN0b3IgaXMgb2ZmbGluZSwgb3IgdGhlIGdhdGV3YXkncyBIVFRQUyBjZXJ0aWZpY2F0ZSBjaGFuZ2VkLiBBc2sgYW4gYWRtaW5pc3RyYXRvciB0byBjaGVjayAqKkhUVFBTIGNlcnRpZmljYXRlKiouIHwKfCBTU0ggc2F5cyAiY3JlZGVudGlhbHMsIG9yIGhvc3Qga2V5IHJlamVjdGVkIiB8IFdyb25nIExpbnV4IHVzZXJuYW1lIG9yIHBhc3N3b3JkLiBJZiB0aGUgZ2F0ZXdheSdzIFNTSCBob3N0IGtleSBjaGFuZ2VkIChmb3IgZXhhbXBsZSBhZnRlciBhIHJlaW5zdGFsbCksIGl0IG11c3QgYmUgZW5yb2xsZWQgYWdhaW4uIHwKfCBTU0ggc2hvd3MgKipEaXNjb25uZWN0ZWQqKiByaWdodCBhZnRlciAqKkNvbm5lY3QqKiB8IFlvdSBtYXkgYWxyZWFkeSBoYXZlIDEwIHRlcm1pbmFscyBvcGVuICh0aGUgcGVyLXVzZXIgbGltaXQpOyBjbG9zZSBzb21lLiBPdGhlcndpc2UgY2hlY2sgdGhhdCB0aGUgZ2F0ZXdheSBzaG93cyAqKkNvbm5lY3RvciBvbmxpbmUqKi4gfAp8IFRoZSBnYXRld2F5IGlzIG5vdCBpbiB0aGUgbGlzdCB8IFNlYXJjaCBieSBJRCwgaG9zdCBuYW1lIG9yIElQLiBVbnJlZ2lzdGVyZWQgZ2F0ZXdheXMgc3RheSBsaXN0ZWQgYXMgKipVbnJlZ2lzdGVyZWQqKiB1bnRpbCBhbiBhZG1pbmlzdHJhdG9yIHJlbW92ZXMgdGhlbS4gfAp8IFRoZSBicm93c2VyIHdhcm5zIGFib3V0IHRoZSBjZXJ0aWZpY2F0ZSB8IFRoZSBwb3J0YWwgdXNlcyBhIHNlbGYtc2lnbmVkIGNlcnRpZmljYXRlIHVudGlsIHRoZSBhZG1pbmlzdHJhdG9ycyBpbnN0YWxsIHRoZWlyIG93bi4gQ2hlY2sgd2l0aCB0aGVtIGJlZm9yZSBhY2NlcHRpbmcgaXQuIHwK" download="deployment-guide.md"><svg class="icon " aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Original Markdown</a></div>
+  </aside>
+</div>
+<dialog id="search-dialog" class="search-dialog" aria-labelledby="search-title">
+  <h2 id="search-title" class="sr-only">Search the complete deployment team guide</h2>
+  <div class="search-input-row"><svg class="icon " aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><label for="search-input" class="sr-only">Search words, settings, or commands</label><input id="search-input" type="search" placeholder="Search words, settings, or commands…" autocomplete="off" spellcheck="false" aria-controls="search-results"><button id="close-search" type="button" aria-label="Close search">Esc</button></div>
+  <p id="search-count" role="status" aria-live="polite">Search the entire guide.</p>
+  <div id="search-results" aria-label="Search results"></div>
+  <div class="search-footer"><span><kbd>↑ ↓</kbd> Navigate</span><span><kbd>Enter</kbd> Open</span><span><kbd>Esc</kbd> Close</span></div>
+</dialog>
+<div id="live-status" class="sr-only" role="status" aria-live="polite"></div>
+<script type="application/json" id="source-metadata">{"filename": "deployment-guide.md", "sha256": "5852ffb95cbb1316c751b4c7cfb128b7ade8209f7f04b287558f564baf95aa7a", "bytes": 10416, "headings": 11, "code_blocks": 7, "tables": 5}</script>
+<script>
+(() => {
+  'use strict';
+
+  const root = document.documentElement;
+  const doc = document.getElementById('documentation');
+  if (!doc) return;
+
+  const byId = (id) => document.getElementById(id);
+  const announce = (message) => {
+    const live = byId('live-status');
+    if (!live) return;
+    live.textContent = '';
+    window.setTimeout(() => { live.textContent = message; }, 25);
+  };
+  const normalize = (text) => text.replace(/\s+/g, ' ').trim();
+  const focusable = (container) => Array.from(container.querySelectorAll(
+    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+  )).filter((element) => element.getClientRects().length > 0);
+
+  // Theme preferences are optional: the page also works with storage disabled.
+  const themeToggle = byId('theme-toggle');
+  const updateThemeButton = () => {
+    const dark = root.dataset.theme === 'dark';
+    if (themeToggle) {
+      themeToggle.setAttribute('aria-label', `Switch to ${dark ? 'light' : 'dark'} theme`);
+      themeToggle.title = `Switch to ${dark ? 'light' : 'dark'} theme`;
+      themeToggle.setAttribute('aria-pressed', String(dark));
+    }
+    const label = byId('theme-label');
+    if (label) label.textContent = dark ? 'Dark' : 'Light';
+  };
+  themeToggle?.addEventListener('click', () => {
+    root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    try { localStorage.setItem('gateway-docs-theme', root.dataset.theme); } catch (_) {}
+    updateThemeButton();
+  });
+  updateThemeButton();
+
+  // The navigation drawer is a progressive enhancement of the normal links.
+  const menuToggle = byId('menu-toggle');
+  const sidebar = byId('sidebar');
+  const sidebarBackdrop = byId('sidebar-backdrop');
+  const mobileQuery = window.matchMedia('(max-width: 1100px)');
+  const closeMenu = (restoreFocus = false) => {
+    document.body.classList.remove('nav-open');
+    menuToggle?.setAttribute('aria-expanded', 'false');
+    if (sidebarBackdrop) sidebarBackdrop.hidden = true;
+    if (restoreFocus) menuToggle?.focus();
+  };
+  menuToggle?.addEventListener('click', () => {
+    if (document.body.classList.contains('nav-open')) {
+      closeMenu(true);
+      return;
+    }
+    document.body.classList.add('nav-open');
+    menuToggle.setAttribute('aria-expanded', 'true');
+    if (sidebarBackdrop) sidebarBackdrop.hidden = false;
+    if (sidebar) focusable(sidebar)[0]?.focus();
+  });
+  sidebarBackdrop?.addEventListener('click', () => closeMenu(true));
+  sidebar?.addEventListener('click', (event) => {
+    if (event.target.closest('a[href^="#"]')) closeMenu(false);
+  });
+  const resetDesktopMenu = () => { if (!mobileQuery.matches) closeMenu(false); };
+  if (mobileQuery.addEventListener) mobileQuery.addEventListener('change', resetDesktopMenu);
+  else mobileQuery.addListener(resetDesktopMenu);
+
+  // Clipboard fallback supports local files as well as HTTPS GitHub Pages.
+  const copyText = async (text) => {
+    if (navigator.clipboard?.writeText) {
+      try { await navigator.clipboard.writeText(text); return; } catch (_) {}
+    }
+    const previousFocus = document.activeElement;
+    const field = document.createElement('textarea');
+    field.value = text;
+    field.readOnly = true;
+    field.setAttribute('aria-label', 'Code to copy');
+    field.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+    document.body.appendChild(field);
+    field.select();
+    field.setSelectionRange(0, text.length);
+    let copied = false;
+    try { copied = document.execCommand('copy'); }
+    finally {
+      field.remove();
+      if (previousFocus instanceof HTMLElement) previousFocus.focus({ preventScroll: true });
+    }
+    if (!copied) throw new Error('Clipboard unavailable');
+  };
+  doc.querySelectorAll('.copy-code').forEach((button) => {
+    const originalChildren = Array.from(button.childNodes, (node) => node.cloneNode(true));
+    const originalLabel = button.getAttribute('aria-label') || 'Copy code';
+    let feedbackTimer;
+    button.addEventListener('click', async () => {
+      const code = button.closest('.code-block')?.querySelector('pre > code');
+      if (!code) return;
+      window.clearTimeout(feedbackTimer);
+      try {
+        await copyText(code.textContent);
+        button.textContent = 'Copied';
+        button.classList.add('is-copied');
+        button.setAttribute('aria-label', 'Code copied');
+        announce('Code copied to clipboard.');
+      } catch (_) {
+        const selection = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(code);
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+        button.textContent = 'Code selected';
+        announce('Clipboard access is unavailable. The code is selected; copy it with your keyboard.');
+      }
+      feedbackTimer = window.setTimeout(() => {
+        button.replaceChildren(...originalChildren.map((node) => node.cloneNode(true)));
+        button.classList.remove('is-copied');
+        button.setAttribute('aria-label', originalLabel);
+      }, 2000);
+    });
+  });
+  document.querySelectorAll('[data-print]').forEach((button) => {
+    button.addEventListener('click', () => window.print());
+  });
+
+  // Index the rendered source locally. Code, tables and nested lists are included.
+  const searchDialog = byId('search-dialog');
+  const searchInput = byId('search-input');
+  const searchResults = byId('search-results');
+  const searchCount = byId('search-count');
+  const searchEntries = Array.from(doc.querySelectorAll('[data-search-section]')).map((section) => {
+    const heading = section.querySelector('h1[id], h2[id], h3[id]');
+    if (!heading) return null;
+    const content = section.cloneNode(true);
+    content.querySelectorAll('button, [data-enhancement], [aria-hidden="true"], .code-title, .code-language').forEach((element) => element.remove());
+    const headingCopy = content.querySelector('h1, h2, h3');
+    headingCopy?.remove();
+    const title = normalize(heading.textContent);
+    const body = normalize(content.textContent);
+    const chapter = section.closest('.doc-chapter');
+    const chapterTitle = normalize(chapter?.dataset.title || 'Overview');
+    return { id: heading.id, title, body, chapterTitle, lowerTitle: title.toLocaleLowerCase(), lowerBody: body.toLocaleLowerCase() };
+  }).filter(Boolean);
+  let searchReturnFocus = null;
+  let shouldRestoreSearchFocus = true;
+  const isSearchOpen = () => Boolean(searchDialog?.hasAttribute('open'));
+
+  const appendHighlighted = (element, text, query) => {
+    if (!query) { element.textContent = text; return; }
+    const lower = text.toLocaleLowerCase();
+    const needle = query.toLocaleLowerCase();
+    let cursor = 0;
+    let index = lower.indexOf(needle);
+    while (index !== -1) {
+      element.appendChild(document.createTextNode(text.slice(cursor, index)));
+      const mark = document.createElement('mark');
+      mark.textContent = text.slice(index, index + query.length);
+      element.appendChild(mark);
+      cursor = index + query.length;
+      index = lower.indexOf(needle, cursor);
+    }
+    element.appendChild(document.createTextNode(text.slice(cursor)));
+  };
+  const snippetFor = (entry, query) => {
+    const match = entry.lowerBody.indexOf(query.toLocaleLowerCase());
+    const start = match < 0 ? 0 : Math.max(0, match - 65);
+    const end = Math.min(entry.body.length, start + 210);
+    return `${start ? '…' : ''}${entry.body.slice(start, end)}${end < entry.body.length ? '…' : ''}`;
+  };
+  const finalizeSearchClose = () => {
+    document.body.classList.remove('search-open');
+    searchDialog?.classList.remove('is-open');
+    if (shouldRestoreSearchFocus && searchReturnFocus instanceof HTMLElement && searchReturnFocus.isConnected) {
+      searchReturnFocus.focus({ preventScroll: true });
+    }
+    searchReturnFocus = null;
+  };
+  const closeSearch = (restoreFocus = true) => {
+    if (!searchDialog || !isSearchOpen()) return;
+    shouldRestoreSearchFocus = restoreFocus;
+    if (typeof searchDialog.close === 'function') searchDialog.close();
+    else searchDialog.removeAttribute('open');
+    finalizeSearchClose();
+  };
+  const makeSearchResult = (entry, query) => {
+    const link = document.createElement('a');
+    link.className = 'search-result';
+    link.href = `#${entry.id}`;
+    const path = document.createElement('span');
+    path.className = 'search-result-path';
+    path.textContent = entry.chapterTitle;
+    const title = document.createElement('span');
+    title.className = 'search-result-title';
+    appendHighlighted(title, entry.title, query);
+    const snippet = document.createElement('span');
+    snippet.className = 'search-result-snippet';
+    appendHighlighted(snippet, snippetFor(entry, query), query);
+    link.append(path, title, snippet);
+    link.addEventListener('click', () => {
+      closeSearch(false);
+      const target = byId(entry.id);
+      window.requestAnimationFrame(() => {
+        if (!target) return;
+        const hadTabIndex = target.hasAttribute('tabindex');
+        if (!hadTabIndex) target.setAttribute('tabindex', '-1');
+        target.focus({ preventScroll: true });
+        if (!hadTabIndex) target.addEventListener('blur', () => target.removeAttribute('tabindex'), { once: true });
+      });
+    });
+    return link;
+  };
+  const renderSearch = () => {
+    if (!searchInput || !searchResults) return;
+    const query = normalize(searchInput.value);
+    const lowerQuery = query.toLocaleLowerCase();
+    let matches;
+    if (!query) {
+      matches = searchEntries.filter((entry) => byId(entry.id)?.tagName === 'H2').slice(0, 6);
+      if (searchCount) searchCount.textContent = 'Explore the guide, or search for any command, setting, or topic.';
+    } else {
+      matches = searchEntries.filter((entry) => entry.lowerTitle.includes(lowerQuery) || entry.lowerBody.includes(lowerQuery));
+      matches.sort((a, b) => Number(b.lowerTitle.includes(lowerQuery)) - Number(a.lowerTitle.includes(lowerQuery)));
+      if (searchCount) searchCount.textContent = `${matches.length} matching ${matches.length === 1 ? 'section' : 'sections'}${matches.length > 30 ? ' · showing the first 30' : ''}`;
+    }
+    const fragment = document.createDocumentFragment();
+    matches.slice(0, 30).forEach((entry) => fragment.appendChild(makeSearchResult(entry, query)));
+    if (!matches.length) {
+      const empty = document.createElement('p');
+      empty.className = 'search-empty';
+      empty.textContent = 'No matching sections. Try a shorter phrase, command, or setting name.';
+      fragment.appendChild(empty);
+    }
+    searchResults.replaceChildren(fragment);
+    searchResults.scrollTop = 0;
+  };
+  const openSearch = () => {
+    if (!searchDialog || !searchInput) return;
+    if (isSearchOpen()) { searchInput.focus(); return; }
+    searchReturnFocus = mobileQuery.matches && sidebar?.contains(document.activeElement) ? menuToggle : document.activeElement;
+    shouldRestoreSearchFocus = true;
+    closeMenu(false);
+    renderSearch();
+    if (typeof searchDialog.showModal === 'function') {
+      try { searchDialog.showModal(); }
+      catch (_) { searchDialog.setAttribute('open', ''); }
+    } else searchDialog.setAttribute('open', '');
+    searchDialog.classList.add('is-open');
+    document.body.classList.add('search-open');
+    window.requestAnimationFrame(() => { searchInput.focus(); searchInput.select(); });
+  };
+  document.querySelectorAll('[data-open-search]').forEach((button) => {
+    button.setAttribute('aria-controls', 'search-dialog');
+    button.setAttribute('aria-haspopup', 'dialog');
+    button.addEventListener('click', openSearch);
+  });
+  byId('close-search')?.addEventListener('click', () => closeSearch(true));
+  searchInput?.addEventListener('input', renderSearch);
+  searchDialog?.addEventListener('close', () => { if (!isSearchOpen()) finalizeSearchClose(); });
+  searchDialog?.addEventListener('cancel', (event) => { event.preventDefault(); closeSearch(true); });
+  searchDialog?.addEventListener('click', (event) => {
+    if (event.target !== searchDialog) return;
+    const bounds = searchDialog.getBoundingClientRect();
+    if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeSearch(true);
+  });
+  searchDialog?.addEventListener('keydown', (event) => {
+    const links = Array.from(searchResults?.querySelectorAll('a.search-result') || []);
+    const current = links.indexOf(document.activeElement);
+    if (event.key === 'ArrowDown' && links.length) {
+      event.preventDefault();
+      links[Math.min(current + 1, links.length - 1)].focus();
+    } else if (event.key === 'ArrowUp' && links.length) {
+      event.preventDefault();
+      if (current === 0) searchInput?.focus();
+      else links[current < 0 ? links.length - 1 : current - 1].focus();
+    } else if (event.key === 'Enter' && document.activeElement === searchInput && links.length) {
+      event.preventDefault();
+      links[0].click();
+    } else if (event.key === 'Tab') {
+      const elements = focusable(searchDialog);
+      const first = elements[0];
+      const last = elements[elements.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+    }
+  });
+
+  document.addEventListener('keydown', (event) => {
+    const target = event.target;
+    const editing = target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+    const commandK = (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'k';
+    const slash = event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && !editing;
+    if (commandK || slash) { event.preventDefault(); openSearch(); return; }
+    if (event.key === 'Escape') {
+      if (isSearchOpen()) { event.preventDefault(); closeSearch(true); }
+      else if (document.body.classList.contains('nav-open')) { event.preventDefault(); closeMenu(true); }
+    }
+    if (event.key === 'Tab' && document.body.classList.contains('nav-open') && sidebar && !isSearchOpen()) {
+      const elements = [menuToggle, ...focusable(sidebar)].filter(Boolean);
+      const first = elements[0];
+      const last = elements[elements.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+    }
+  });
+
+  // Reading position and context navigation update at most once per frame.
+  const chapterHeadings = Array.from(doc.querySelectorAll('h2[id]'));
+  const overviewHeading = doc.querySelector('h1[id]');
+  const tocLinks = Array.from(sidebar?.querySelectorAll('.toc-link') || []);
+  const sectionNav = byId('section-nav');
+  let currentChapterId = null;
+  let contextHeadings = [];
+  const buildContextNav = (heading) => {
+    if (!sectionNav || !heading) return;
+    const chapter = heading.closest('.doc-chapter');
+    contextHeadings = [heading, ...Array.from(chapter?.querySelectorAll('h3[id]') || [])];
+    const fragment = document.createDocumentFragment();
+    contextHeadings.forEach((item, index) => {
+      const link = document.createElement('a');
+      link.className = 'section-link';
+      link.href = `#${item.id}`;
+      link.textContent = index === 0 ? 'Overview' : normalize(item.textContent);
+      fragment.appendChild(link);
+    });
+    sectionNav.replaceChildren(fragment);
+    const label = byId('section-nav-title');
+    if (label) label.textContent = heading.tagName === 'H1' ? 'Reading guide' : 'In this section';
+  };
+  const updateReading = () => {
+    const scrollable = document.documentElement.scrollHeight - window.innerHeight;
+    const progress = scrollable > 0 ? Math.min(100, Math.max(0, window.scrollY / scrollable * 100)) : 100;
+    const progressBar = byId('reading-progress');
+    if (progressBar) {
+      progressBar.style.width = `${progress.toFixed(2)}%`;
+      progressBar.setAttribute('aria-valuenow', String(Math.round(progress)));
+    }
+    const percent = byId('reading-percent');
+    if (percent) percent.textContent = `${Math.round(progress)}%`;
+    let active = overviewHeading || chapterHeadings[0];
+    chapterHeadings.forEach((heading) => {
+      if (heading.getBoundingClientRect().top <= 155) active = heading;
+    });
+    if (!active) return;
+    if (active.id !== currentChapterId) {
+      currentChapterId = active.id;
+      tocLinks.forEach((link) => {
+        const selected = link.getAttribute('href') === `#${active.id}`;
+        link.classList.toggle('is-active', selected);
+        if (selected) link.setAttribute('aria-current', 'location');
+        else link.removeAttribute('aria-current');
+      });
+      const label = byId('section-label');
+      if (label) label.textContent = active.tagName === 'H1' ? 'Overview' : normalize(active.textContent);
+      buildContextNav(active);
+    }
+    let activeContext = contextHeadings[0];
+    contextHeadings.forEach((heading) => {
+      if (heading.getBoundingClientRect().top <= 165) activeContext = heading;
+    });
+    sectionNav?.querySelectorAll('.section-link').forEach((link) => {
+      const selected = link.getAttribute('href') === `#${activeContext?.id}`;
+      link.classList.toggle('is-active', selected);
+      if (selected) link.setAttribute('aria-current', 'location');
+      else link.removeAttribute('aria-current');
+    });
+  };
+  let readingFrame = 0;
+  const scheduleReading = () => {
+    if (readingFrame) return;
+    readingFrame = window.requestAnimationFrame(() => { readingFrame = 0; updateReading(); });
+  };
+  window.addEventListener('scroll', scheduleReading, { passive: true });
+  window.addEventListener('resize', scheduleReading, { passive: true });
+  window.addEventListener('hashchange', scheduleReading);
+  window.addEventListener('load', scheduleReading, { once: true });
+
+  root.classList.add('js-ready');
+  scheduleReading();
+})();
+
+</script>
+</body>
+</html>
