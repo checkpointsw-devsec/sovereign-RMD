@@ -1,0 +1,120 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const { openDatabase } = require('../lib/portal-database');
+const { GatewayRegistry } = require('../lib/gateway-registry');
+
+function fixture(t) {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-registry-test-'));
+    const store = openDatabase(directory);
+    t.after(() => {
+        store.db.close();
+        fs.rmSync(directory, { recursive: true, force: true });
+    });
+    return { store, registry: new GatewayRegistry(store.db), file: path.join(directory, 'gateways.json') };
+}
+
+function gateway(id = 'lab', base = 10000) {
+    return { id, name: 'Lab ' + id, webHost: 'localhost', webPort: 443,
+        browserPort: base, webTunnelPort: base + 1, sshTunnelPort: base + 2,
+        sshFingerprint: 'SHA256:' + 'A'.repeat(43) };
+}
+
+test('legacy registry and addresses migrate once and preserve trust, identity and revocation', t => {
+    const { registry, file, store } = fixture(t);
+    const original = {
+        ...gateway(), label: 'My gateway', addressTokenHash: 'a'.repeat(64), hostname: 'gaia.example.net',
+        publicIpv4: null, publicIpv6: '2001:4860:4860::8888', webHttpsPort: 4434,
+        webTrustedCertificate: 'preserved PEM', webTrustedHost: 'gaia.example.net', webCertificateTrust: 'manual',
+        webCertificateFingerprint: 'fingerprint', webCaFile: 'private-ca.pem',
+        tunnelPublicKey: 'key', reportRelayPort: 18080, relayBinding: { target: 'tunnel@localhost', platform: 'Linux' },
+        revoked: true, relayKeyRemovalPending: true, revokedTokenHash: 'b'.repeat(64), resetTokenHash: 'c'.repeat(64),
+        enrollmentPending: false, accessPending: false
+    };
+    const contents = '\uFEFF' + JSON.stringify([original]);
+    fs.writeFileSync(file, contents);
+    fs.writeFileSync(file + '.addresses.json', JSON.stringify({ lab: { ip: '192.168.10.20' } }));
+    assert.deepEqual(registry.initialize(file, () => {}), { imported: true, count: 1 });
+    assert.deepEqual(registry.get('lab'), original);
+    assert.deepEqual(registry.addresses().map(row => ({ ...row })), [{ gateway_id: 'lab', ip: '192.168.10.20' }]);
+    assert.equal(fs.readFileSync(file, 'utf8'), contents);
+    const edited = { ...original, label: 'Updated', webTrustedHost: undefined, revoked: false };
+    registry.replace(edited);
+    const second = new GatewayRegistry(store.db);
+    assert.equal(second.initialize(file, () => { throw new Error('Must not reimport'); }).imported, false);
+    assert.equal(second.get('lab').label, 'Updated');
+    assert.equal(Object.hasOwn(second.get('lab'), 'webTrustedHost'), false);
+    assert.equal(second.search('192.168.10.20').total, 1);
+    second.remove('lab');
+    second.initialize(file, () => {});
+    assert.equal(second.get('lab'), undefined);
+    assert.deepEqual(second.addresses(), []);
+    assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM gateway_ports').get().count, 0);
+});
+
+test('failed migration rolls back records, addresses and the initialization marker', t => {
+    const { registry, file } = fixture(t);
+    fs.writeFileSync(file, JSON.stringify([gateway(), gateway('conflict', 10001)]));
+    assert.throws(() => registry.initialize(file, () => {}), /UNIQUE/);
+    assert.deepEqual(registry.all(), []);
+    assert.equal(registry.initialized(), false);
+    fs.writeFileSync(file, JSON.stringify([gateway()]));
+    fs.writeFileSync(file + '.addresses.json', '{invalid');
+    assert.throws(() => registry.initialize(file, () => {}), SyntaxError);
+    assert.deepEqual(registry.all(), []);
+    assert.equal(registry.initialized(), false);
+    fs.unlinkSync(file + '.addresses.json');
+    assert.equal(registry.initialize(file, () => {}).count, 1);
+    assert.throws(() => registry.add(gateway('another', 10002)), /UNIQUE/);
+    assert.equal(registry.get('another'), undefined);
+});
+
+test('database search is bounded, literal, stable and refreshed by identity, label and address changes', t => {
+    const { registry, file } = fixture(t);
+    const rows = Array.from({ length: 125 }, (_, i) => gateway('gateway-' + String(i).padStart(3, '0'), 10000 + i * 3));
+    rows[0].revoked = true;
+    rows[1].revoked = true;
+    rows[1].relayKeyRemovalPending = true;
+    rows[2].label = 'Percent %_ Gateway';
+    rows[2].publicIpv6 = '2001:4860:4860::8888';
+    rows[3].accessPending = true;
+    fs.writeFileSync(file, JSON.stringify(rows));
+    registry.initialize(file, () => {});
+    const first = registry.search('');
+    assert.equal(Object.hasOwn(registry.get('gateway-003'), 'publicIpv4'), false);
+    const second = registry.search('', 2);
+    assert.equal(first.total, 124);
+    assert.equal(first.ids.length, 50);
+    assert.equal(first.pageCount, 3);
+    assert.equal(second.ids.length, 50);
+    assert.equal(new Set([...first.ids, ...second.ids]).size, 100);
+    assert.equal(registry.search('', 999999).ids.length, 24);
+    assert.deepEqual(registry.search('%_').ids, ['gateway-002']);
+    assert.equal(registry.search("' OR 1=1 --").total, 0);
+    assert.deepEqual(registry.search('[2001:4860:4860:0:0:0:0:8888]').ids, ['gateway-002']);
+    const changed = { ...rows[2], label: 'New Label', hostname: 'branch.example.net', publicIpv6: null };
+    registry.replace(changed);
+    assert.equal(registry.get('gateway-002').publicIpv6, null);
+    registry.saveAddress(changed, '192.168.20.40');
+    assert.equal(registry.search('%_').total, 0);
+    assert.deepEqual(registry.search('NEW LABEL').ids, ['gateway-002']);
+    assert.deepEqual(registry.search('branch.example').ids, ['gateway-002']);
+    assert.deepEqual(registry.search('192.168.20.40').ids, ['gateway-002']);
+    registry.saveAddress(changed, '192.168.20.41');
+    assert.equal(registry.search('192.168.20.40').total, 0);
+    assert.equal(registry.search('2001:4860').total, 0);
+});
+
+test('fresh installations need no JSON file and do not import files introduced later', t => {
+    const { registry, file } = fixture(t);
+    assert.throws(() => registry.initialize(file, () => {}, true), /does not exist/);
+    assert.equal(registry.initialized(), false);
+    assert.deepEqual(registry.initialize(file, () => {}), { imported: false, count: 0 });
+    fs.writeFileSync(file, JSON.stringify([gateway()]));
+    registry.initialize(file, () => {});
+    assert.deepEqual(registry.all(), []);
+});

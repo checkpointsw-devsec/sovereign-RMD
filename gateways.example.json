@@ -1,0 +1,13 @@
+[
+  {
+    "id": "lab",
+    "name": "Linux lab",
+    "browserPort": 20100,
+    "webHost": "gateway.example.internal",
+    "webPort": 8443,
+    "webTunnelPort": 20101,
+    "sshTunnelPort": 20102,
+    "sshFingerprint": "SHA256:REPLACE_WITH_LINUX_HOST_KEY_FINGERPRINT",
+    "webCaFile": "gateway-ca.pem"
+  }
+]

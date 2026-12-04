@@ -1,0 +1,76 @@
+# Gateway Access portal on a Linux Docker host.
+#
+#   python3 install-portal.py        # recommended: prepares folders and portal.env, then starts this
+#   docker compose up -d --build     # manual start after preparing ./data, ./config and portal.env
+#
+# Host networking is deliberate: the portal binds only to 127.0.0.1, and it must reach the gateway tunnel
+# ports on the host's loopback interface (where the relay's sshd opens them). Nothing is published on a
+# public interface except the enrollment listener you configure in the portal and, in remote mode, the
+# HTTPS proxy on port 443.
+services:
+  portal:
+    build: .
+    # Prebuilt image from a registry (PORTAL_IMAGE in .env, set by install-portal.py --image), or built from this folder.
+    image: ${PORTAL_IMAGE:-gateway-access-portal:local}
+    container_name: gateway-portal
+    network_mode: host
+    init: true
+    restart: unless-stopped
+    env_file: portal.env
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      # Database, encryption key, setup token and enrollment bundles stay in the project's data folder.
+      - ./data:/app/data
+      # Enrollment TLS certificate and key, CA and relay host key. Refer to them as /app/config/... in the portal.
+      - ./config:/app/config:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "10"
+
+  # HTTPS reverse proxy for remote mode: TLS on port 443 for PORTAL_PUBLIC_ORIGIN and *.GATEWAY_PUBLIC_DOMAIN.
+  # Enabled by the "proxy" profile, which the installer sets in .env (COMPOSE_PROFILES=proxy) in remote mode.
+  # Certificate: ./certs/portal.crt (full chain) and ./certs/portal.key. The installer creates a self-signed
+  # pair when none exists. Replace both files with your own and run: docker compose restart proxy
+  proxy:
+    image: nginx:stable-alpine
+    container_name: gateway-portal-proxy
+    profiles: ["proxy"]
+    depends_on:
+      - portal
+    network_mode: host
+    restart: unless-stopped
+    env_file: portal.env
+    environment:
+      NGINX_ENVSUBST_FILTER: "^PORTAL_PORT$"
+      NGINX_ENTRYPOINT_QUIET_LOGS: "1"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /etc/nginx/conf.d:size=1m
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+      - CHOWN
+      - SETUID
+      - SETGID
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ./proxy/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./proxy/templates:/etc/nginx/templates:ro
+      - ./certs:/etc/nginx/certs:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "10"

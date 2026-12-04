@@ -1,0 +1,115 @@
+#!/bin/sh
+set +x
+set -eu
+export LC_ALL=C
+umask 077
+
+# The bundle itself contains the enrollment credential.
+if [ -f "$0" ] && [ ! -L "$0" ]; then
+    chmod 600 -- "$0"
+fi
+
+# __GATEWAY_BOOTSTRAP_PAYLOAD__
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 2
+}
+
+private_directory() {
+    [ ! -L "$1" ] || fail 'The gateway enrollment directory must not be a symbolic link.'
+    mkdir -p -- "$1"
+    chmod 700 -- "$1"
+}
+
+case "${bootstrap_id:-}" in
+    ''|-*|*-|*[!A-Za-z0-9-]*) fail 'This file does not contain a valid gateway enrollment ID.' ;;
+esac
+[ "${#bootstrap_id}" -le 63 ] || fail 'This file does not contain a valid gateway enrollment ID.'
+
+action=enroll
+case "$#" in
+    0) set -- ;;
+    1)
+        case "$1" in
+            --once) ;;
+            unregister) action=unregister; shift ;;
+            *) fail "Usage: sh $0 [--once | unregister]" ;;
+        esac
+        ;;
+    *) fail "Usage: sh $0 [--once | unregister]" ;;
+esac
+
+state_dir="${HOME:?HOME is not set}/.gateway-access"
+install_dir="$state_dir/$bootstrap_id"
+profile="$install_dir/enrollment.profile"
+enrollment="$install_dir/gateway-enrollment.sh"
+
+if [ "$action" = unregister ]; then
+    [ ! -L "$state_dir" ] && [ ! -L "$install_dir" ] && [ ! -L "$enrollment" ] &&
+        [ ! -L "$profile" ] && [ -f "$enrollment" ] && [ -f "$profile" ] ||
+        fail 'Run this bootstrap to enroll the gateway before unregistering it.'
+    unset bootstrap_token
+    exec sh "$enrollment" unregister "$profile"
+fi
+
+case "${bootstrap_token:-}" in
+    ''|*[!0-9a-fA-F]*) fail 'This file does not contain a valid gateway enrollment secret.' ;;
+esac
+[ "${#bootstrap_token}" -eq 64 ] || fail 'This file does not contain a valid gateway enrollment secret.'
+newline='
+'
+carriage_return=$(printf '\r')
+case "${bootstrap_url:-}" in
+    *"$newline"*|*"$carriage_return"*) fail 'This file contains an invalid HTTPS enrollment origin.' ;;
+    https://?*) ;;
+    *) fail 'This file does not contain an HTTPS enrollment origin.' ;;
+esac
+case "$install_dir${bootstrap_ssh_host_key_file:-}" in
+    *"$newline"*|*"$carriage_return"*) fail 'Gateway enrollment paths must be single lines.' ;;
+esac
+command -v base64 >/dev/null 2>&1 || fail 'Gateway enrollment requires base64.'
+
+private_directory "$state_dir"
+private_directory "$install_dir"
+staging=$(mktemp -d "$install_dir/.stage.XXXXXXXX")
+trap 'rm -f -- "$staging/gateway-enrollment.sh" "$staging/connector.sh" "$staging/enrollment.token" "$staging/enrollment-ca.pem" "$staging/enrollment.profile"; rmdir -- "$staging"' EXIT
+trap 'exit 143' HUP INT TERM
+
+printf '%s' "$bootstrap_enrollment" | base64 -d > "$staging/gateway-enrollment.sh"
+printf '%s' "$bootstrap_connector" | base64 -d > "$staging/connector.sh"
+[ -s "$staging/gateway-enrollment.sh" ] && [ -s "$staging/connector.sh" ] ||
+    fail 'The bootstrap script is missing its gateway connector files.'
+sh -n "$staging/gateway-enrollment.sh"
+sh -n "$staging/connector.sh"
+printf '%s\n' "$bootstrap_token" > "$staging/enrollment.token"
+unset bootstrap_token
+{
+    printf 'GATEWAY_ID=%s\n' "$bootstrap_id"
+    printf 'ENROLLMENT_URL=%s\n' "$bootstrap_url"
+    printf 'ENROLLMENT_SECRET_FILE=%s\n' "$install_dir/enrollment.token"
+    if [ -n "${bootstrap_identity_mode:-}" ]; then
+        printf 'ENROLLMENT_IDENTITY_MODE=%s\n' "$bootstrap_identity_mode"
+        printf 'ENROLLMENT_INTERFACE=%s\n' "$bootstrap_interface"
+    fi
+    if [ -n "${bootstrap_ca:-}" ]; then
+        printf '%s' "$bootstrap_ca" | base64 -d > "$staging/enrollment-ca.pem"
+        printf 'ENROLLMENT_CA_FILE=%s\n' "$install_dir/enrollment-ca.pem"
+    fi
+    if [ -n "${bootstrap_ssh_host_key_file:-}" ]; then
+        printf 'GATEWAY_SSH_HOST_PUBLIC_KEY_FILE=%s\n' "$bootstrap_ssh_host_key_file"
+    fi
+} > "$staging/enrollment.profile"
+
+files='gateway-enrollment.sh connector.sh enrollment.token enrollment-ca.pem enrollment.profile'
+for file in $files; do
+    [ -f "$staging/$file" ] || continue
+    [ ! -d "$install_dir/$file" ] || fail 'A directory blocks a gateway enrollment file.'
+done
+for file in $files; do
+    [ -f "$staging/$file" ] || continue
+    mv -f -- "$staging/$file" "$install_dir/$file"
+done
+rmdir -- "$staging"
+trap - EXIT HUP INT TERM
+exec sh "$enrollment" enroll "$@" "$profile"

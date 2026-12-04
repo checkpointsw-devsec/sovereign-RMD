@@ -1,0 +1,1123 @@
+'use strict';
+
+// The portal runs on Linux only; this lets the suite also run on a Windows or macOS development machine.
+process.env.GATEWAY_DEVELOPMENT_PLATFORM ||= 'true';
+
+const assert = require('node:assert/strict');
+const { spawn, execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
+const { once } = require('node:events');
+const fs = require('node:fs');
+const http = require('node:http');
+const https = require('node:https');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const httpProxy = require('http-proxy');
+const { Server, utils } = require('ssh2');
+const WebSocket = require('ws');
+const { openDatabase } = require('../lib/portal-database');
+const { GatewayRegistry } = require('../lib/gateway-registry');
+const { saveSettings, saveProfile } = require('../lib/enrollment-database');
+const { ApiTokens } = require('../lib/api-tokens');
+const { Alerts } = require('../lib/alerts');
+
+const root = path.resolve(__dirname, '..');
+const portalHost = 'portal.webportal.example.com';
+const portalOrigin = 'https://' + portalHost;
+const cert = require.resolve('ssh2/test/fixtures/https_cert.pem');
+const key = require.resolve('ssh2/test/fixtures/https_key.pem');
+
+function setupTokenFrom(child) {
+    let output = '';
+    return new Promise((resolve, reject) => {
+        const onData = chunk => {
+            output += chunk;
+            const found = /Initial admin setup token written to (.+?) \(readable only/.exec(output);
+            if (found) {
+                // The file is deleted after setup, so read it once.
+                child.stdout.off('data', onData);
+                child.stdout.resume();
+                resolve(fs.readFileSync(found[1], 'utf8').trim());
+            }
+            if (output.length > 65536) output = output.slice(-4096);
+        };
+        child.stdout.on('data', onData);
+        child.once('error', reject);
+        child.once('exit', code => reject(new Error('Portal exited before setup: ' + code)));
+    });
+}
+
+function removeDatabase(directory) {
+    for (const name of ['portal.sqlite3', 'portal.sqlite3-wal', 'portal.sqlite3-shm', 'enrollment.key']) {
+        const file = path.join(directory, name);
+        if (fs.existsSync(file)) fs.unlinkSync(file);
+    }
+}
+
+// Gateway browser listeners use a per-gateway loopback address (127.1.x.y) in local mode.
+const loopbackFor = port => '127.1.' + (port >> 8) + '.' + (port & 255);
+
+function request(port, host, url, options = {}) {
+    const literal = /^(127(?:\.\d{1,3}){3}):\d+$/.exec(host)?.[1];
+    return new Promise((resolve, reject) => {
+        const req = http.request({
+            host: literal || '127.0.0.1', port, path: url, method: options.method || 'GET',
+            headers: { Host: host, 'X-Forwarded-Proto': 'https', ...options.headers }
+        }, res => {
+            const chunks = [];
+            res.on('data', chunk => chunks.push(chunk));
+            res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString() }));
+        });
+        req.on('error', reject);
+        req.end(options.body);
+    });
+}
+
+async function listen(server) {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    return server.address().port;
+}
+
+function forward(target, sockets) {
+    return net.createServer(client => {
+        const upstream = net.connect(target, '127.0.0.1');
+        for (const socket of [client, upstream]) {
+            sockets.add(socket);
+            socket.once('close', () => sockets.delete(socket));
+        }
+        client.on('error', () => upstream.destroy());
+        upstream.on('error', () => client.destroy());
+        client.pipe(upstream).pipe(client);
+    });
+}
+
+function openTerminal(port, id, cookie) {
+    return new Promise((resolve, reject) => {
+        const ws = new WebSocket('ws://127.0.0.1:' + port + '/terminal?id=' + id, {
+            headers: { Host: portalHost, Origin: portalOrigin, Cookie: cookie, 'X-Forwarded-Proto': 'https' }
+        });
+        ws.once('error', reject);
+        ws.once('unexpected-response', (_req, res) => reject(new Error('Upgrade returned ' + res.statusCode)));
+        ws.once('open', () => ws.send(JSON.stringify({ username: 'test', password: 'test', rows: 24, cols: 80 })));
+        ws.on('message', data => {
+            if (data.toString().includes('"ready":true')) resolve(ws);
+        });
+    });
+}
+
+test('local portal remains available without reverse-proxy settings', { timeout: 15000 }, async t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-local-test-'));
+    const registry = path.join(directory, 'gateways.json');
+    fs.writeFileSync(registry, '[]');
+    const probe = net.createServer();
+    const port = await listen(probe);
+    await new Promise(resolve => probe.close(resolve));
+    const child = spawn(process.execPath, [path.join(root, 'server.js')], {
+        cwd: root,
+        env: {
+            ...process.env, GATEWAY_DATA_DIR: directory,
+            PORTAL_PORT: String(port), GATEWAYS_FILE: registry, GATEWAY_ENROLLMENT_DISABLED: 'true',
+            GATEWAY_ADDRESS_PORT: '', GATEWAY_REGISTRATION_TOKEN: '',
+            PORTAL_PUBLIC_ORIGIN: '', GATEWAY_PUBLIC_DOMAIN: ''
+        },
+        stdio: ['ignore', 'pipe', 'pipe']
+    });
+    const setupToken = setupTokenFrom(child);
+    t.after(async () => {
+        if (child.exitCode === null) {
+            const exited = once(child, 'exit');
+            child.kill();
+            await exited;
+        }
+        removeDatabase(directory);
+        fs.unlinkSync(registry);
+        fs.rmdirSync(directory);
+    });
+    let response;
+    for (let i = 0; i < 100; i++) {
+        try {
+            response = await request(port, 'localhost:' + port, '/');
+            break;
+        } catch (error) {
+            if (error.code !== 'ECONNREFUSED') throw error;
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+    }
+    assert.equal(response?.status, 200);
+    assert.match(response.body, /initial-setup/);
+    for (const asset of ['/setup-modal.js', '/terminal.js', '/enrollment-token.js', '/portal.css', '/xterm.js', '/xterm.css']) {
+        assert.equal((await request(port, 'localhost:' + port, asset)).status, 200, asset);
+    }
+    const origin = 'http://localhost:' + port;
+    const post = (url, values, cookie) => request(port, 'localhost:' + port, url, {
+        method: 'POST', headers: { Origin: origin, ...(cookie ? { Cookie: cookie } : {}) },
+        body: new URLSearchParams(values).toString()
+    });
+    const wrong = await post('/setup', { token: 'wrong', password: 'integration-test-password', confirmation: 'integration-test-password' });
+    assert.equal(wrong.status, 401);
+    const setup = await request(port, 'localhost:' + port, '/setup', {
+        method: 'POST', headers: { Origin: 'http://localhost:' + port },
+        body: new URLSearchParams({ token: await setupToken, password: 'integration-test-password', confirmation: 'integration-test-password' }).toString()
+    });
+    assert.equal(setup.status, 303);
+    assert.equal((await post('/setup', { token: await setupToken, password: 'integration-test-password', confirmation: 'integration-test-password' })).status, 409);
+    const login = await request(port, 'localhost:' + port, '/login', {
+        method: 'POST', headers: { Origin: 'http://localhost:' + port }, body: 'username=admin&password=integration-test-password'
+    });
+    assert.equal(login.status, 303);
+    assert.doesNotMatch(login.headers['set-cookie'][0], /;\s*Secure/i);
+    const adminCookie = login.headers['set-cookie'][0].split(';')[0];
+    const profilePorts = [31001, 31002, 31003, 31004].map(value => value === port ? value + 100 : value);
+    const profile = { action: 'save', id: 'test-gateway', name: 'Test gateway', webHost: 'localhost',
+        webPort: '443', browserPort: String(profilePorts[0]), webTunnelPort: String(profilePorts[1]),
+        sshTunnelPort: String(profilePorts[2]), reportRelayPort: String(profilePorts[3]) };
+    assert.equal((await post('/enrollment-profiles', profile, adminCookie)).status, 303);
+    assert.match((await request(port, 'localhost:' + port, '/enrollment-profiles?id=test-gateway', {
+        headers: { Cookie: adminCookie }
+    })).body, /Test gateway/);
+    assert.equal((await post('/enrollment-profiles', { ...profile, id: 'other-gateway' }, adminCookie)).status, 409);
+    assert.equal((await post('/enrollment-profiles', { action: 'delete', id: 'test-gateway' }, adminCookie)).status, 303);
+    assert.equal((await post('/users', { action: 'create', username: 'operator', role: 'operator',
+        password: 'operator-password', confirmation: 'operator-password' }, adminCookie)).status, 303);
+    let operatorLogin = await post('/login', { username: 'operator', password: 'operator-password' });
+    assert.equal(operatorLogin.status, 303);
+    const operatorCookie = operatorLogin.headers['set-cookie'][0].split(';')[0];
+    assert.equal((await request(port, 'localhost:' + port, '/users', { headers: { Cookie: operatorCookie } })).status, 403);
+    assert.equal((await request(port, 'localhost:' + port, '/enrollment-settings', { headers: { Cookie: operatorCookie } })).status, 403);
+    assert.equal((await request(port, 'localhost:' + port, '/automatic-enrollment', { headers: { Cookie: operatorCookie } })).status, 403);
+    assert.equal((await post('/users', { action: 'disable', username: 'operator' }, adminCookie)).status, 303);
+    assert.match((await request(port, 'localhost:' + port, '/', { headers: { Cookie: operatorCookie } })).body, /Sign in/i);
+    assert.equal((await post('/login', { username: 'operator', password: 'operator-password' })).status, 401);
+    assert.equal((await post('/users', { action: 'enable', username: 'operator' }, adminCookie)).status, 303);
+    assert.equal((await post('/users', { action: 'reset', username: 'operator', password: 'replacement-password',
+        confirmation: 'replacement-password' }, adminCookie)).status, 303);
+    assert.equal((await post('/login', { username: 'operator', password: 'operator-password' })).status, 401);
+    operatorLogin = await post('/login', { username: 'operator', password: 'replacement-password' });
+    assert.equal(operatorLogin.status, 303);
+    assert.equal((await post('/users', { action: 'delete', username: 'operator' }, adminCookie)).status, 303);
+    assert.match((await request(port, 'localhost:' + port, '/', {
+        headers: { Cookie: operatorLogin.headers['set-cookie'][0].split(';')[0] }
+    })).body, /Sign in/i);
+});
+
+test('administrators configure automatic identities and save reusable bundles in the data directory', { timeout: 30000 }, async t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-automatic-ui-test-'));
+    const probes = [net.createServer(), net.createServer()];
+    const ports = [];
+    for (const probe of probes) {
+        ports.push(await listen(probe));
+        await new Promise(resolve => probe.close(resolve));
+    }
+    const [port, enrollmentPort] = ports;
+    const hostKey = path.join(directory, 'relay.pub');
+    fs.writeFileSync(hostKey, utils.generateKeyPairSync('ed25519').public);
+    const store = openDatabase(directory);
+    await saveSettings(store, {
+        listenHost: '127.0.0.1', port: enrollmentPort, tlsCertFile: cert, tlsKeyFile: key,
+        relay: { platform: 'Linux', target: 'tunnel@localhost', password: 'test-password', hostPublicKeyFile: hostKey }
+    });
+    new GatewayRegistry(store.db).initialize(path.join(directory, 'missing.json'), () => {});
+    store.db.close();
+    const child = spawn(process.execPath, [path.join(root, 'server.js')], {
+        cwd: root, env: {
+            ...process.env, GATEWAY_DATA_DIR: directory, GATEWAYS_FILE: path.join(directory, 'missing.json'),
+            PORTAL_PORT: String(port), GATEWAY_ENROLLMENT_DISABLED: '', GATEWAY_ENROLLMENT_CONFIG: '',
+            GATEWAY_ADDRESS_PORT: '', GATEWAY_REGISTRATION_TOKEN: '', PORTAL_PUBLIC_ORIGIN: '', GATEWAY_PUBLIC_DOMAIN: ''
+        }, stdio: ['ignore', 'pipe', 'pipe']
+    });
+    const setupToken = setupTokenFrom(child);
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    t.after(async () => {
+        if (child.exitCode === null) {
+            const exited = once(child, 'exit');
+            child.kill();
+            await exited;
+        }
+        fs.rmSync(directory, { recursive: true, force: true });
+    });
+    for (let attempt = 0; attempt < 100; attempt++) {
+        if (child.exitCode !== null) throw new Error('Portal startup failed: ' + stderr);
+        try {
+            if ((await request(port, 'localhost:' + port, '/')).status === 200) break;
+        } catch (error) {
+            if (error.code !== 'ECONNREFUSED') throw error;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    const post = (url, values, cookie) => request(port, 'localhost:' + port, url, {
+        method: 'POST', headers: { Origin: 'http://localhost:' + port, ...(cookie ? { Cookie: cookie } : {}) },
+        body: new URLSearchParams(values).toString()
+    });
+    assert.equal((await post('/setup', {
+        token: await setupToken, password: 'automatic-ui-password', confirmation: 'automatic-ui-password'
+    })).status, 303);
+    const login = await post('/login', { username: 'admin', password: 'automatic-ui-password' });
+    const cookie = login.headers['set-cookie'][0].split(';')[0];
+    const settingsPage = await request(port, 'localhost:' + port, '/enrollment-settings', { headers: { Cookie: cookie } });
+    assert.match(settingsPage.body, /name="identityMode"/);
+    assert.match(settingsPage.body, /value="interface-mac" selected/);
+    const saved = await post('/enrollment-settings', {
+        listenHost: '127.0.0.1', port: String(enrollmentPort), tlsCertFile: cert, tlsKeyFile: key,
+        enrollmentCaFile: cert, platform: 'Linux', target: 'tunnel@localhost', hostPublicKeyFile: hostKey, relayPassword: '',
+        automaticEnabled: 'yes', identityMode: 'interface-mac', interfaceName: 'Mgmt',
+        allowGlobalReenrollment: 'yes',
+        portStart: '10000', portEnd: '65000', automaticWebHost: 'localhost', automaticWebPort: '443'
+    }, cookie);
+    assert.equal(saved.status, 303, saved.body);
+    const updatedSettings = await request(port, 'localhost:' + port, '/enrollment-settings', { headers: { Cookie: cookie } });
+    assert.match(updatedSettings.body, /name="allowGlobalReenrollment" value="yes" checked/);
+    const bundlePage = await post('/automatic-enrollment', {
+        secret: 'a'.repeat(64), filename: 'fleet-enroll.sh', origin: 'https://localhost:' + enrollmentPort, confirm: 'yes'
+    }, cookie);
+    assert.equal(bundlePage.status, 200, bundlePage.body);
+    const bundle = path.join(directory, 'enrollments', 'fleet-enroll.sh');
+    assert.ok(fs.existsSync(bundle));
+    assert.match(bundlePage.body, /Reusable bundle saved:/);
+    assert.ok(bundlePage.body.includes(bundle));
+    const content = fs.readFileSync(bundle, 'utf8');
+    assert.ok(content.includes("bootstrap_identity_mode='interface-mac'"));
+    assert.ok(content.includes("bootstrap_interface='Mgmt'"));
+});
+
+test('global credentials restore revoked gateways only after successful relay updates and preserve individual-token revocation', { timeout: 30000 }, async t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-global-reenroll-test-'));
+    const store = openDatabase(directory);
+    let child;
+    t.after(async () => {
+        if (child && child.exitCode === null) {
+            const exited = once(child, 'exit');
+            child.kill();
+            await exited;
+        }
+        store.db.close();
+        fs.rmSync(directory, { recursive: true, force: true });
+    });
+    const ports = [];
+    for (let index = 0; index < 3; index++) {
+        const probe = net.createServer();
+        ports.push(await listen(probe));
+        await new Promise(resolve => probe.close(resolve));
+    }
+    const [port, enrollmentPort, browserStart] = ports;
+    const hostKey = path.join(directory, 'relay.pub');
+    const publicKey = fs.readFileSync(require.resolve('ssh2/test/fixtures/keyParser/openssh_new_ed25519.pub'), 'utf8')
+        .trim().split(/\s+/).slice(0, 2).join(' ');
+    fs.writeFileSync(hostKey, publicKey);
+    await saveSettings(store, {
+        listenHost: '127.0.0.1', port: enrollmentPort, tlsCertFile: cert, tlsKeyFile: key,
+        relay: { platform: 'Linux', target: 'tunnel@localhost', password: 'test-password', hostPublicKeyFile: hostKey },
+        automatic: {
+            enabled: true, allowReenrollment: true, identityMode: 'interface-mac', interfaceName: 'Mgmt',
+            portStart: Math.min(browserStart, 65530), portEnd: 65535, webHost: 'localhost', webPort: 443
+        }
+    });
+    const registry = path.join(directory, 'missing.json');
+    new GatewayRegistry(store.db).initialize(registry, () => {});
+    const globalSecret = 'a'.repeat(64);
+    const deviceSecret = 'b'.repeat(64);
+    const renewedSecret = 'c'.repeat(64);
+    const digest = value => createHash('sha256').update(value).digest('hex');
+    store.db.prepare('UPDATE automatic_enrollment SET token_hash = ? WHERE id = 1').run(digest(globalSecret));
+    const failRelay = path.join(directory, 'fail-relay');
+    const bootstrap = `
+        const fs = require('node:fs');
+        const { PassThrough } = require('node:stream');
+        const { Client, utils } = require('ssh2');
+        const key = utils.parseKey(fs.readFileSync(${JSON.stringify(hostKey)}, 'utf8')).getPublicSSH();
+        Client.prototype.connect = function(options) {
+            if (!options.hostVerifier(key)) throw new Error('Test relay pin rejected');
+            queueMicrotask(() => this.emit('ready'));
+            return this;
+        };
+        Client.prototype.destroy = function() { return this; };
+        Client.prototype.exec = function(_command, callback) {
+            const stream = new PassThrough({ autoDestroy: false });
+            stream.stderr = new PassThrough();
+            stream.once('finish', () => {
+                stream.stderr.end();
+                stream.emit('close', fs.existsSync(${JSON.stringify(failRelay)}) ? 1 : 0);
+            });
+            callback(null, stream);
+        };
+        require(${JSON.stringify(path.join(root, 'server.js'))});
+    `;
+    child = spawn(process.execPath, ['-e', bootstrap], {
+        cwd: root, env: {
+            ...process.env, GATEWAY_DATA_DIR: directory, GATEWAYS_FILE: registry, PORTAL_PORT: String(port),
+            GATEWAY_ENROLLMENT_DISABLED: '', GATEWAY_ENROLLMENT_CONFIG: '', GATEWAY_ADDRESS_PORT: '',
+            GATEWAY_REGISTRATION_TOKEN: '', PORTAL_PUBLIC_ORIGIN: '', GATEWAY_PUBLIC_DOMAIN: ''
+        }, stdio: ['ignore', 'pipe', 'pipe']
+    });
+    const setupToken = setupTokenFrom(child);
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    for (let attempt = 0; attempt < 100; attempt++) {
+        if (child.exitCode !== null) throw new Error('Portal startup failed: ' + stderr);
+        try {
+            if ((await request(port, 'localhost:' + port, '/')).status === 200) break;
+        } catch (error) {
+            if (error.code !== 'ECONNREFUSED') throw error;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    const enroll = (route, secret, body) => new Promise((resolve, reject) => {
+        const req = https.request({
+            host: '127.0.0.1', servername: 'localhost', port: enrollmentPort, ca: fs.readFileSync(cert),
+            path: '/api/enroll' + route, method: 'POST',
+            headers: { Authorization: 'Bearer ' + secret, 'Content-Type': 'application/json' }
+        }, res => {
+            let body = '';
+            res.on('data', chunk => { body += chunk; });
+            res.on('end', () => resolve({ status: res.statusCode, body }));
+        });
+        req.on('error', reject);
+        req.end(JSON.stringify(body));
+    });
+    const input = {
+        id: 'automatic', tunnelPublicKey: publicKey,
+        sshFingerprint: 'SHA256:' + 'A'.repeat(43), deviceSecret,
+        identityMode: 'interface-mac', interfaceName: 'Mgmt', identityValue: '00:1C:7F:CB:F4:60'
+    };
+    const initial = await enroll('/automatic', globalSecret, input);
+    assert.equal(initial.status, 201, initial.body);
+    const id = initial.body.split('\n')[1];
+    const record = () => store.db.prepare('SELECT * FROM gateways WHERE id = ?').get(id);
+    const browserPort = record().browser_port;
+    const setup = await request(port, 'localhost:' + port, '/setup', {
+        method: 'POST', headers: { Origin: 'http://localhost:' + port },
+        body: new URLSearchParams({
+            token: await setupToken, password: 'integration-test-password', confirmation: 'integration-test-password'
+        }).toString()
+    });
+    assert.equal(setup.status, 303);
+    const login = await request(port, 'localhost:' + port, '/login', {
+        method: 'POST', headers: { Origin: 'http://localhost:' + port },
+        body: 'username=admin&password=integration-test-password'
+    });
+    assert.equal(login.status, 303);
+    const cookie = login.headers['set-cookie'][0].split(';')[0];
+    const launch = await request(port, 'localhost:' + port, '/web?id=' + id, {
+        method: 'POST', headers: { Cookie: cookie, Origin: 'http://localhost:' + port }
+    });
+    assert.equal(launch.status, 303);
+    const launchUrl = new URL(launch.headers.location);
+    const gatewayAccess = await request(browserPort, launchUrl.host, launchUrl.pathname + launchUrl.search);
+    assert.equal(gatewayAccess.status, 303);
+    const oldGatewayCookie = gatewayAccess.headers['set-cookie'][0].split(';')[0];
+    assert.equal((await enroll('/lease', deviceSecret, { id })).status, 204);
+    fs.writeFileSync(failRelay, '');
+    assert.equal((await enroll('/unregister', deviceSecret, { id })).status, 502);
+    assert.equal((await enroll('/lease', deviceSecret, { id })).status, 410);
+    assert.equal((await enroll('', deviceSecret, { id, sshFingerprint: input.sshFingerprint, tunnelPublicKey: input.tunnelPublicKey })).status, 410);
+    const cleanupFailure = await enroll('/automatic', globalSecret, input);
+    assert.equal(cleanupFailure.status, 502);
+    assert.match(cleanupFailure.body, /Relay key removal failed/);
+    assert.equal(record().revoked, 1);
+    assert.equal(record().relay_key_removal_pending, 1);
+    fs.unlinkSync(failRelay);
+    assert.equal((await enroll('/unregister', deviceSecret, { id })).status, 204);
+    fs.writeFileSync(failRelay, '');
+    const renewed = { ...input, deviceSecret: renewedSecret };
+    assert.equal((await enroll('/automatic', globalSecret, renewed)).status, 502);
+    assert.equal(record().revoked, 1);
+    assert.equal(record().access_pending, 1);
+    fs.unlinkSync(failRelay);
+    assert.equal(launchUrl.hostname, loopbackFor(browserPort));
+    const blocker = net.createServer().listen(browserPort, loopbackFor(browserPort));
+    t.after(() => {
+        if (blocker.listening) return new Promise(resolve => blocker.close(resolve));
+    });
+    await once(blocker, 'listening');
+    assert.equal((await enroll('/automatic', globalSecret, renewed)).status, 409);
+    assert.equal(record().revoked, 1);
+    await new Promise(resolve => blocker.close(resolve));
+    const restored = await enroll('/automatic', globalSecret, renewed);
+    assert.equal(restored.status, 200, restored.body);
+    assert.equal(restored.body.split('\n')[1], id);
+    assert.equal(record().revoked, 0);
+    assert.equal(record().access_pending, 0);
+    assert.equal(record().enrollment_pending, 0);
+    assert.equal(record().browser_port, browserPort);
+    assert.equal((await request(browserPort, loopbackFor(browserPort) + ':' + browserPort, '/')).status, 403);
+    assert.equal((await request(browserPort, launchUrl.host, '/', { headers: { Cookie: oldGatewayCookie } })).status, 403);
+    assert.equal((await enroll('/lease', renewedSecret, { id })).status, 204);
+    assert.equal((await enroll('/lease', deviceSecret, { id })).status, 401);
+    assert.equal((await enroll('/unregister', renewedSecret, { id })).status, 204);
+    store.db.prepare('UPDATE automatic_enrollment SET allow_reenrollment = 0 WHERE id = 1').run();
+    assert.equal((await enroll('/automatic', globalSecret, renewed)).status, 410);
+    const currentGlobal = 'd'.repeat(64);
+    store.db.prepare('UPDATE automatic_enrollment SET allow_reenrollment = 1, token_hash = ? WHERE id = 1').run(digest(currentGlobal));
+    assert.equal((await enroll('/automatic', globalSecret, renewed)).status, 401);
+    assert.equal((await enroll('/automatic', currentGlobal, renewed)).status, 200);
+});
+
+test('a gateway that lost its key re-enrolls under its ID, and status and alerts report it', { timeout: 30000 }, async t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-rekey-test-'));
+    const store = openDatabase(directory);
+    let child;
+    const hook = http.createServer((req, res) => {
+        let body = '';
+        req.on('data', chunk => { body += chunk; });
+        req.on('end', () => {
+            received.push({ authorization: req.headers.authorization, body: JSON.parse(body) });
+            res.end();
+        });
+    });
+    const received = [];
+    t.after(async () => {
+        if (child && child.exitCode === null) {
+            const exited = once(child, 'exit');
+            child.kill();
+            await exited;
+        }
+        await new Promise(resolve => hook.close(resolve));
+        store.db.close();
+        fs.rmSync(directory, { recursive: true, force: true });
+    });
+    const ports = [];
+    for (let index = 0; index < 4; index++) {
+        const probe = net.createServer();
+        ports.push(await listen(probe));
+        await new Promise(resolve => probe.close(resolve));
+    }
+    const [port, enrollmentPort, apiPort, browserStart] = ports;
+    const hostKey = path.join(directory, 'relay.pub');
+    fs.writeFileSync(hostKey, fs.readFileSync(require.resolve('ssh2/test/fixtures/keyParser/openssh_new_ed25519.pub'), 'utf8')
+        .trim().split(/\s+/).slice(0, 2).join(' '));
+    await saveSettings(store, {
+        listenHost: '127.0.0.1', port: enrollmentPort, tlsCertFile: cert, tlsKeyFile: key,
+        relay: { platform: 'Linux', target: 'tunnel@localhost', password: 'test-password', hostPublicKeyFile: hostKey },
+        automatic: {
+            enabled: true, allowReenrollment: false, identityMode: 'interface-mac', interfaceName: 'Mgmt',
+            portStart: Math.min(browserStart, 65530), portEnd: 65535, webHost: 'localhost', webPort: 443
+        }
+    });
+    new GatewayRegistry(store.db).initialize(path.join(directory, 'missing.json'), () => {});
+    const globalSecret = 'a'.repeat(64);
+    store.db.prepare('UPDATE automatic_enrollment SET token_hash = ? WHERE id = 1')
+        .run(createHash('sha256').update(globalSecret).digest('hex'));
+    const tokens = new ApiTokens(store.db);
+    const statusToken = tokens.create('status-reader', ['status'], 'admin', 30).secret;
+    const registerToken = tokens.create('register-only', ['register'], 'admin', 30).secret;
+    const hookPort = await listen(hook);
+    await new Alerts(store).save({ tunnelDownMinutes: 5, webhook: { url: 'http://127.0.0.1:' + hookPort + '/alerts', events: 'tunnel' } },
+        { webhookToken: 'hook-secret' });
+    assert.doesNotMatch(Buffer.from(store.db.prepare('SELECT webhook_token FROM alert_settings').get().webhook_token).toString('latin1'), /hook-secret/);
+    // The fake relay records every authorized_keys update: install or remove, and the key line.
+    const relayLog = path.join(directory, 'relay.log');
+    const bootstrap = `
+        const fs = require('node:fs');
+        const { PassThrough } = require('node:stream');
+        const { Client, utils } = require('ssh2');
+        const key = utils.parseKey(fs.readFileSync(${JSON.stringify(hostKey)}, 'utf8')).getPublicSSH();
+        Client.prototype.connect = function(options) {
+            if (!options.hostVerifier(key)) throw new Error('Test relay pin rejected');
+            queueMicrotask(() => this.emit('ready'));
+            return this;
+        };
+        Client.prototype.destroy = function() { return this; };
+        Client.prototype.exec = function(_command, callback) {
+            const stream = new PassThrough({ autoDestroy: false });
+            stream.stderr = new PassThrough();
+            let script = '';
+            stream.on('data', chunk => { script += chunk; });
+            stream.once('finish', () => {
+                const install = /install=(true|false)/.exec(script)[1];
+                const entry = Buffer.from(/printf '%s' '([A-Za-z0-9+\\/=]+)' \\| base64 -d/.exec(script)[1], 'base64').toString();
+                fs.appendFileSync(${JSON.stringify(relayLog)}, install + ' ' + /ssh-ed25519 (\\S+)/.exec(entry)[1] + '\\n');
+                stream.stderr.end();
+                stream.emit('close', 0);
+            });
+            callback(null, stream);
+        };
+        require(${JSON.stringify(path.join(root, 'server.js'))});
+    `;
+    child = spawn(process.execPath, ['-e', bootstrap], {
+        cwd: root, env: {
+            ...process.env, GATEWAY_DATA_DIR: directory, GATEWAYS_FILE: path.join(directory, 'missing.json'),
+            PORTAL_PORT: String(port), GATEWAY_API_PORT: String(apiPort), GATEWAY_ENROLLMENT_DISABLED: '',
+            GATEWAY_ENROLLMENT_CONFIG: '', GATEWAY_ADDRESS_PORT: '', GATEWAY_REGISTRATION_TOKEN: '',
+            PORTAL_PUBLIC_ORIGIN: '', GATEWAY_PUBLIC_DOMAIN: ''
+        }, stdio: ['ignore', 'pipe', 'pipe']
+    });
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    for (let attempt = 0; ; attempt++) {
+        if (child.exitCode !== null || attempt > 200) throw new Error('Portal startup failed: ' + stderr);
+        try {
+            if ((await request(apiPort, '127.0.0.1:' + apiPort, '/api/gateways/status')).status === 401) break;
+        } catch (error) {
+            if (error.code !== 'ECONNREFUSED') throw error;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    const enroll = (route, secret, body) => new Promise((resolve, reject) => {
+        const req = https.request({
+            host: '127.0.0.1', servername: 'localhost', port: enrollmentPort, ca: fs.readFileSync(cert),
+            path: '/api/enroll' + route, method: 'POST',
+            headers: { Authorization: 'Bearer ' + secret, 'Content-Type': 'application/json' }
+        }, res => {
+            let body = '';
+            res.on('data', chunk => { body += chunk; });
+            res.on('end', () => resolve({ status: res.statusCode, body }));
+        });
+        req.on('error', reject);
+        req.end(JSON.stringify(body));
+    });
+    const newKey = () => {
+        const { publicKey } = require('node:crypto').generateKeyPairSync('ed25519');
+        const bytes = Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url');
+        const header = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32])]);
+        return 'ssh-ed25519 ' + Buffer.concat([header, bytes]).toString('base64');
+    };
+    const original = {
+        id: 'automatic', tunnelPublicKey: newKey(), sshFingerprint: 'SHA256:' + 'R'.repeat(43), deviceSecret: 'b'.repeat(64),
+        identityMode: 'interface-mac', interfaceName: 'Mgmt', identityValue: '00:1C:7F:CB:F4:60'
+    };
+    const first = await enroll('/automatic', globalSecret, original);
+    assert.equal(first.status, 201, first.body);
+    const id = first.body.split('\n')[1];
+    // The gateway lost its saved key and device credential. It has not leased and its tunnel is down (offline).
+    const recreated = { ...original, tunnelPublicKey: newKey(), deviceSecret: 'c'.repeat(64) };
+    const second = await enroll('/automatic', globalSecret, recreated);
+    assert.equal(second.status, 200, second.body);
+    assert.equal(second.body.split('\n')[1], id);
+    const keyOf = input => input.tunnelPublicKey.split(' ')[1];
+    assert.deepEqual(fs.readFileSync(relayLog, 'utf8').trim().split('\n'),
+        ['true ' + keyOf(original), 'false ' + keyOf(original), 'true ' + keyOf(recreated)]);
+    assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM gateways').get().count, 1);
+    assert.equal((await enroll('/lease', original.deviceSecret, { id })).status, 401);
+    assert.equal((await enroll('/lease', recreated.deviceSecret, { id })).status, 204);
+    // Online now: another new key for the same device is refused instead of creating a duplicate.
+    const third = await enroll('/automatic', globalSecret, { ...original, tunnelPublicKey: newKey(), deviceSecret: 'd'.repeat(64) });
+    assert.equal(third.status, 409);
+    assert.match(third.body, /still connected with its previous key/);
+    assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM gateways').get().count, 1);
+
+    const statusRequest = token => request(apiPort, '127.0.0.1:' + apiPort, '/api/gateways/status',
+        { headers: token ? { Authorization: 'Bearer ' + token } : {} });
+    assert.equal((await statusRequest()).status, 401);
+    assert.equal((await statusRequest(registerToken)).status, 401);
+    const status = await statusRequest(statusToken);
+    assert.equal(status.status, 200);
+    const [gateway] = JSON.parse(status.body).gateways;
+    assert.equal(gateway.id, id);
+    assert.equal(gateway.state, 'enrolled');
+    assert.equal(gateway.enrollment.outcome, 'gateway_rekeyed');
+    assert.equal(gateway.connectorOnline, true);
+    assert.ok(Date.now() - Date.parse(gateway.lastLeaseAt) < 60000);
+
+    for (let attempt = 0; attempt < 100 && !received.some(entry => entry.body.event === 'gateway_rekeyed'); attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    const alert = received.find(entry => entry.body.event === 'gateway_rekeyed');
+    assert.ok(alert, 'the key replacement is sent as a tunnel alert');
+    assert.equal(alert.authorization, 'Bearer hook-secret');
+    assert.equal(alert.body.gatewayId, id);
+    assert.equal(alert.body.severity, 'warning');
+    // "Tunnel alerts only" leaves other audit events out.
+    assert.ok(!received.some(entry => entry.body.event === 'gateway_enrolled'));
+});
+
+test('the gateway table offers cleanup of older registrations and removal of unregistered gateways', { timeout: 30000 }, async t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-cleanup-test-'));
+    let child;
+    t.after(async () => {
+        if (child && child.exitCode === null) {
+            const exited = once(child, 'exit');
+            child.kill();
+            await exited;
+        }
+        fs.rmSync(directory, { recursive: true, force: true });
+    });
+    const probe = net.createServer();
+    const port = await listen(probe);
+    await new Promise(resolve => probe.close(resolve));
+    // One device enrolled three times (same SSH host key and base ID), plus an unrelated gateway with the same key.
+    const fingerprint = 'SHA256:' + 'C'.repeat(43);
+    const seed = openDatabase(directory);
+    const registry = new GatewayRegistry(seed.db);
+    registry.initialize(path.join(directory, 'missing.json'), () => {});
+    const entries = [['gw7FCBF460', 21000, { revoked: true }], ['gw7FCBF460-a4a0c450', 21003, {}],
+        ['gw7FCBF460-591ea1e4', 21006, {}], ['lab', 21009, {}]];
+    for (const [id, base, extra] of entries) {
+        const profile = { name: id, webHost: 'localhost', webPort: 443, browserPort: base, webTunnelPort: base + 1,
+            sshTunnelPort: base + 2, reportRelayPort: 18082 };
+        saveProfile(seed.db, id, { ...profile, tokenHash: createHash('sha256').update(id).digest('hex') });
+        seed.db.prepare('INSERT INTO automatic_enrollment_devices (tunnel_public_key, gateway_id) VALUES (?, ?)').run('key-' + id, id);
+        const { reportRelayPort: _relayPort, ...record } = profile;
+        registry.add({ id, ...record, sshFingerprint: fingerprint, ...extra });
+    }
+    seed.db.prepare('INSERT INTO gateway_status (id, enrollment_event, enrollment_at) VALUES (?, ?, ?)')
+        .run('gw7FCBF460-591ea1e4', 'gateway_rekeyed', Date.now());
+    seed.db.close();
+    child = spawn(process.execPath, [path.join(root, 'server.js')], {
+        cwd: directory, env: {
+            ...process.env, GATEWAY_DATA_DIR: directory, GATEWAYS_FILE: path.join(directory, 'missing.json'),
+            PORTAL_PORT: String(port), GATEWAY_ADDRESS_PORT: '', GATEWAY_ENROLLMENT_DISABLED: 'true', GATEWAY_API_PORT: '',
+            GATEWAY_REGISTRATION_TOKEN: '', PORTAL_PUBLIC_ORIGIN: portalOrigin, GATEWAY_PUBLIC_DOMAIN: ''
+        }, stdio: ['ignore', 'pipe', 'pipe']
+    });
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    const setupToken = setupTokenFrom(child);
+    setupToken.catch(() => undefined);
+    for (let attempt = 0; ; attempt++) {
+        if (child.exitCode !== null || attempt > 200) throw new Error('Cleanup fixture failed to start: ' + stderr);
+        try {
+            if ((await request(port, portalHost, '/')).status === 200) break;
+        } catch (error) {
+            if (error.code !== 'ECONNREFUSED') throw error;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    const post = (url, values, cookie) => request(port, portalHost, url, {
+        method: 'POST', headers: { Origin: portalOrigin, ...(cookie ? { Cookie: cookie } : {}) },
+        body: new URLSearchParams(values).toString()
+    });
+    assert.equal((await post('/setup', { token: await setupToken, password: 'cleanup-password', confirmation: 'cleanup-password' })).status, 303);
+    const cookie = (await post('/login', { username: 'admin', password: 'cleanup-password' })).headers['set-cookie'][0].split(';')[0];
+    const get = url => request(port, portalHost, url, { headers: { Cookie: cookie } });
+
+    const list = (await get('/')).body;
+    assert.equal((list.match(/Clean up \d+ older/g) || []).length, 1);
+    assert.match(list, /Manage gw7FCBF460-591ea1e4">gw7FCBF460-591ea1e4<\/a><\/td><td><div class="badges">.*?Clean up 2 older/);
+    assert.match((await get('/gateway?id=gw7FCBF460-591ea1e4')).body, /2 older registrations[^]*Clean them up/);
+    // Removal needs an unregistered gateway.
+    assert.equal((await post('/gateway-remove?id=lab', {}, cookie)).status, 409);
+    const cleaned = await post('/gateway-cleanup?id=gw7FCBF460-591ea1e4', {}, cookie);
+    assert.equal(cleaned.status, 303);
+    assert.equal(cleaned.headers.location, '/gateway?id=gw7FCBF460-591ea1e4&cleaned=1');
+    assert.doesNotMatch((await get('/')).body, /Clean up \d+ older/);
+    // Unregister, then remove from Enrollment → Individual tokens.
+    assert.equal((await post('/unregister?id=lab', {}, cookie)).status, 303);
+    const removed = await post('/gateway-remove?id=lab&from=tokens', {}, cookie);
+    assert.equal(removed.status, 303);
+    assert.equal(removed.headers.location, '/enrollment-tokens');
+
+    const check = openDatabase(directory);
+    try {
+        const ids = table => check.db.prepare('SELECT * FROM ' + table).all().map(row => row.gateway_id || row.id).sort();
+        assert.deepEqual(ids('gateways'), ['gw7FCBF460-591ea1e4']);
+        assert.deepEqual(ids('enrollment_profiles'), ['gw7FCBF460-591ea1e4']);
+        assert.deepEqual(ids('automatic_enrollment_devices'), ['gw7FCBF460-591ea1e4']);
+        assert.deepEqual([...new Set(ids('gateway_ports'))], ['gw7FCBF460-591ea1e4']);
+        const events = check.db.prepare("SELECT event, gateway_id FROM audit_log WHERE event IN ('gateway_removed', 'gateway_unregistered') ORDER BY id").all()
+            .map(row => row.event + ' ' + row.gateway_id);
+        assert.deepEqual(events, ['gateway_removed gw7FCBF460', 'gateway_unregistered gw7FCBF460-a4a0c450',
+            'gateway_removed gw7FCBF460-a4a0c450', 'gateway_unregistered lab', 'gateway_removed lab']);
+    } finally {
+        check.db.close();
+    }
+});
+
+test('remote portal handles 10,000 registrations and 100 parallel SSH and HTTPS sessions', { timeout: 120000 }, async t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-access-test-'));
+    const registry = path.join(directory, 'gateways.json');
+    const configFile = path.join(directory, 'enrollment.json');
+    const hostKeyFile = path.join(directory, 'relay.pub');
+    const servers = [];
+    const terminals = [];
+    const frontSockets = new Set();
+    const tunnelSockets = new Set();
+    let child;
+    t.after(async () => {
+        for (const ws of terminals) ws.terminate();
+        for (const socket of frontSockets) socket.destroy();
+        for (const socket of tunnelSockets) socket.destroy();
+        if (child && child.exitCode === null) {
+            const exited = once(child, 'exit');
+            child.kill();
+            await exited;
+        }
+        const remaining = new Set(servers.map((_, index) => index));
+        const closing = Promise.all(servers.map((server, index) => new Promise(resolve => server.close(() => {
+            remaining.delete(index);
+            resolve();
+        }))));
+        let timer;
+        try {
+            await Promise.race([closing, new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error('Servers did not close: ' + [...remaining])), 5000);
+            })]);
+        } finally {
+            clearTimeout(timer);
+            if (fs.existsSync(registry)) fs.unlinkSync(registry);
+            if (fs.existsSync(configFile)) fs.unlinkSync(configFile);
+            if (fs.existsSync(hostKeyFile)) fs.unlinkSync(hostKeyFile);
+            removeDatabase(directory);
+            fs.rmdirSync(directory);
+        }
+    });
+
+    const web = https.createServer({ cert: fs.readFileSync(cert), key: fs.readFileSync(key) },
+        (req, res) => {
+            if (req.url !== '/cookie-test') return res.end('gateway-ready');
+            res.setHeader('Set-Cookie', 'Session=abc; Path=/; Secure; HttpOnly');
+            res.end(req.headers.cookie || '');
+        });
+    const webSockets = new WebSocket.Server({ server: web });
+    webSockets.on('connection', socket => socket.on('message', data => socket.send(data)));
+    servers.push(web);
+    const webPort = await listen(web);
+    const hostKey = utils.generateKeyPairSync('ed25519');
+    const fingerprint = 'SHA256:' + createHash('sha256')
+        .update(utils.parseKey(hostKey.public).getPublicSSH()).digest('base64').replace(/=+$/, '');
+    const ssh = new Server({ hostKeys: [hostKey.private] }, client => {
+        client.on('authentication', context => context.accept());
+        client.on('ready', () => client.on('session', accept => {
+            const session = accept();
+            session.on('pty', acceptPty => acceptPty());
+            session.on('window-change', acceptChange => acceptChange?.());
+            session.on('shell', acceptShell => acceptShell());
+        }));
+    });
+    servers.push(ssh);
+    const sshPort = await listen(ssh);
+    const probe = net.createServer();
+    const portalPort = await listen(probe);
+    await new Promise(resolve => probe.close(resolve));
+    const enrollmentProbe = net.createServer();
+    const enrollmentPort = await listen(enrollmentProbe);
+    await new Promise(resolve => enrollmentProbe.close(resolve));
+
+    const routes = [];
+    const reserved = new Set([portalPort, enrollmentPort, webPort, sshPort]);
+    for (let i = 0; i < 100; i++) {
+        const webForward = forward(webPort, tunnelSockets);
+        const sshForward = forward(sshPort, tunnelSockets);
+        servers.push(webForward, sshForward);
+        const webTunnelPort = await listen(webForward);
+        const sshTunnelPort = await listen(sshForward);
+        reserved.add(webTunnelPort);
+        reserved.add(sshTunnelPort);
+        routes.push({ webTunnelPort, sshTunnelPort });
+    }
+    let nextPort = 10000;
+    function uniquePort() {
+        while (reserved.has(nextPort)) nextPort++;
+        const port = nextPort++;
+        reserved.add(port);
+        return port;
+    }
+    const gateways = Array.from({ length: 10000 }, (_, i) => ({
+        id: 'gateway-' + i, name: 'Gateway ' + i, webHost: 'localhost', webPort: 443,
+        browserPort: uniquePort(),
+        webTunnelPort: routes[i]?.webTunnelPort || uniquePort(),
+        sshTunnelPort: routes[i]?.sshTunnelPort || uniquePort(),
+        sshFingerprint: fingerprint, relayBinding: {}, ...(i < 100 ? { webCaFile: cert } : {})
+    }));
+    fs.writeFileSync(registry, JSON.stringify(gateways));
+    fs.writeFileSync(hostKeyFile, hostKey.public);
+    const secrets = gateways.map((_gateway, i) => createHash('sha256').update('test-secret-' + i).digest('hex'));
+    const profiles = Object.fromEntries(gateways.map((gateway, i) => [gateway.id, {
+        tokenHash: createHash('sha256').update(secrets[i]).digest('hex')
+    }]));
+    fs.writeFileSync(configFile, JSON.stringify({
+        listenHost: '127.0.0.1', port: enrollmentPort, tlsCertFile: cert, tlsKeyFile: key,
+        relay: { platform: 'Linux', target: 'tunnel@localhost', password: 'test-password', hostPublicKeyFile: hostKeyFile },
+        gateways: profiles
+    }));
+    execFileSync(process.execPath, [path.join(root, 'Import-Enrollment.js'), configFile], {
+        cwd: root, env: { ...process.env, GATEWAY_DATA_DIR: directory }, stdio: 'pipe'
+    });
+    child = spawn(process.execPath, [path.join(root, 'server.js')], {
+        cwd: root,
+        env: {
+            ...process.env, GATEWAY_DATA_DIR: directory,
+            PORTAL_PORT: String(portalPort), GATEWAYS_FILE: registry,
+            GATEWAY_ENROLLMENT_DISABLED: '', GATEWAY_ENROLLMENT_CONFIG: configFile, GATEWAY_ADDRESS_PORT: '',
+            GATEWAY_REGISTRATION_TOKEN: '', PORTAL_PUBLIC_ORIGIN: portalOrigin,
+            GATEWAY_PUBLIC_DOMAIN: '', GATEWAY_MAX_TERMINALS: '100',
+            GATEWAY_MAX_TERMINALS_PER_USER: '100'
+        },
+        stdio: ['ignore', 'pipe', 'pipe']
+    });
+    const setupToken = setupTokenFrom(child);
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    const started = Date.now();
+    while (true) {
+        if (child.exitCode !== null) throw new Error('Portal exited: ' + stderr);
+        try {
+            if ((await request(portalPort, portalHost, '/')).status === 200) break;
+        } catch (error) {
+            if (error.code !== 'ECONNREFUSED') throw error;
+        }
+        if (Date.now() - started > 30000) throw new Error('Portal did not start: ' + stderr);
+        await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    t.diagnostic('10,000-gateway startup: ' + (Date.now() - started) + ' ms');
+    const setup = await request(portalPort, portalHost, '/setup', {
+        method: 'POST', headers: { Origin: portalOrigin },
+        body: new URLSearchParams({ token: await setupToken, password: 'integration-test-password', confirmation: 'integration-test-password' }).toString()
+    });
+    assert.equal(setup.status, 303);
+    assert.equal((await request(portalPort, portalHost + ':1', '/')).status, 421);
+    assert.equal((await request(portalPort, 'gateway-0.' + portalHost, '/')).status, 421);
+    assert.equal((await request(portalPort, portalHost, '/', { headers: { 'X-Forwarded-Proto': 'http' } })).status, 400);
+    const oversized = await request(portalPort, portalHost, '/login', {
+        method: 'POST', headers: { Origin: portalOrigin }, body: 'x'.repeat(4097)
+    });
+    assert.equal(oversized.status, 413);
+
+    const sessions = await Promise.all(Array.from({ length: 100 }, async (_, i) => {
+        const login = await request(portalPort, portalHost, '/login', {
+            method: 'POST', headers: { Origin: portalOrigin }, body: 'username=admin&password=integration-test-password'
+        });
+        assert.equal(login.status, 303);
+        assert.match(login.headers['set-cookie'][0], /;\s*Secure/i);
+        // __Host- cookies cannot be set or overridden by a sibling gateway host.
+        assert.match(login.headers['set-cookie'][0], /^__Host-portal_session=[0-9a-f]{64}; Path=\//);
+        assert.doesNotMatch(login.headers['set-cookie'][0], /Domain=/i);
+        const cookie = login.headers['set-cookie'][0].split(';')[0];
+        const launch = await request(portalPort, portalHost, '/web?id=gateway-' + i, {
+            method: 'POST', headers: { Origin: portalOrigin, Cookie: cookie }
+        });
+        assert.equal(launch.status, 303);
+        const destination = new URL(launch.headers.location);
+        assert.equal(destination.host, portalHost + ':' + gateways[i].browserPort);
+        const opened = await request(portalPort, destination.host, destination.pathname + destination.search);
+        assert.equal(opened.status, 303);
+        assert.match(opened.headers['set-cookie'][0], /;\s*Secure/i);
+        assert.match(opened.headers['set-cookie'][0], /^__Host-gateway_session_gateway-\d+=/);
+        return { cookie, gatewayCookie: opened.headers['set-cookie'][0].split(';')[0], host: destination.host };
+    }));
+    const dashboard = url => request(portalPort, portalHost, url, { headers: { Cookie: sessions[0].cookie } });
+    const firstPage = await dashboard('/');
+    assert.equal(firstPage.status, 200);
+    assert.equal(firstPage.headers['strict-transport-security'], 'max-age=31536000');
+    assert.match(firstPage.headers['content-security-policy'], /form-action 'self' https:\/\/portal\.webportal\.example\.com:\*/);
+    assert.equal((firstPage.body.match(/<td class="gateway-label">/g) || []).length, 50);
+    assert.match(firstPage.body, /<th>Label<\/th><th>Status<\/th><th>Hostname<\/th><th>Public IPv4<\/th><th>Public IPv6<\/th><th>Interface IP<\/th><th>Web UI<\/th><th>SSH<\/th>/);
+    assert.doesNotMatch(firstPage.body, /HTTPS fingerprint|Local tunnel ports|Gateway services/);
+    assert.match(firstPage.body, /Page 1 of 200/);
+    // Gateways 0-99 have listening tunnel ports in this fixture; the rest are down.
+    assert.match(firstPage.body, /Manage gateway-0">Gateway 0<\/a><\/td><td><div class="badges"><span[^>]*>[^<]*<\/span><span class="badge badge-ok">Tunnel up<\/span>/);
+    assert.match(firstPage.body, /Tunnel down \d+ min/);
+    assert.match(firstPage.body, /Manage gateway-0">Gateway 0<\/a><\/td><td><div class="badges">.*?<\/div><\/td><td><span class="muted">—<\/span><\/td><td><span class="muted">—<\/span><\/td>/);
+    assert.doesNotMatch(firstPage.body, />Gateway 9999<\/a><\/td>/);
+    const secondPage = await dashboard('/?page=2');
+    assert.equal((secondPage.body.match(/<td class="gateway-label">/g) || []).length, 50);
+    assert.match(secondPage.body, /Page 2 of 200/);
+    const searched = await dashboard('/?q=gateway-9999&page=9999');
+    assert.equal((searched.body.match(/<td class="gateway-label">/g) || []).length, 1);
+    assert.match(searched.body, />Gateway 9999<\/a><\/td>/);
+    assert.match(searched.body, /Page 1 of 1/);
+    const searchPages = await dashboard('/?q=Gateway+9');
+    assert.match(searchPages.body, /q=Gateway\+9&amp;page=2/);
+    assert.match((await dashboard('/?q=not-a-registered-gateway')).body, /No gateways match/);
+    assert.equal((await dashboard('/?q=' + 'x'.repeat(257))).status, 400);
+    assert.equal((await dashboard('/?page=1.5')).status, 200);
+    const rename = await request(portalPort, portalHost, '/gateway-label?id=gateway-9999', {
+        method: 'POST', headers: { Origin: portalOrigin, Cookie: sessions[0].cookie },
+        body: new URLSearchParams({ label: 'Branch <North> & West' }).toString()
+    });
+    assert.equal(rename.status, 303);
+    assert.equal(rename.headers.location, '/gateway?id=gateway-9999');
+    assert.match((await dashboard('/?q=Branch')).body, /Branch &lt;North&gt; &amp; West/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(registry, 'utf8')), gateways);
+    const persisted = openDatabase(directory);
+    assert.equal(new GatewayRegistry(persisted.db).get('gateway-9999').label, 'Branch <North> & West');
+    persisted.db.close();
+    const webRequests = sessions.map(session =>
+        request(portalPort, session.host, '/', { headers: { Cookie: session.gatewayCookie } }));
+    const sshRequests = sessions.map((session, i) => openTerminal(portalPort, 'gateway-' + i, session.cookie)
+        .then(ws => { terminals.push(ws); }));
+    const results = await Promise.all([...webRequests, ...sshRequests]);
+    for (const response of results.slice(0, 100)) {
+        assert.equal(response.status, 200);
+        assert.equal(response.body, 'gateway-ready');
+    }
+    await assert.rejects(openTerminal(portalPort, 'gateway-0', sessions[0].cookie), /Upgrade returned 503/);
+
+    // Browsers share cookies across ports: each gateway's cookies carry its own prefix, and a gateway never
+    // receives portal cookies or other gateways' cookies.
+    const ownJar = 'gw' + gateways[0].browserPort + '_';
+    const otherJar = 'gw' + gateways[1].browserPort + '_';
+    const cookieSet = await request(portalPort, sessions[0].host, '/cookie-test', { headers: { Cookie: sessions[0].gatewayCookie } });
+    assert.match(cookieSet.headers['set-cookie'][0], new RegExp('^' + ownJar + 'Session=abc; Path=/'));
+    const forwarded = await request(portalPort, sessions[0].host, '/cookie-test', {
+        headers: { Cookie: [sessions[0].gatewayCookie, sessions[1].gatewayCookie, sessions[0].cookie,
+            ownJar + 'Session=mine', otherJar + 'Session=other', 'theme=dark'].join('; ') }
+    });
+    assert.equal(forwarded.body, 'Session=mine; theme=dark');
+
+    const reverse = httpProxy.createProxyServer({ target: 'http://127.0.0.1:' + portalPort, ws: true });
+    const front = https.createServer({ cert: fs.readFileSync(cert), key: fs.readFileSync(key) }, (req, res) => {
+        req.headers['x-forwarded-proto'] = 'https';
+        reverse.web(req, res);
+    });
+    front.on('connection', socket => {
+        frontSockets.add(socket);
+        socket.once('close', () => frontSockets.delete(socket));
+    });
+    front.on('upgrade', (req, socket, head) => {
+        req.headers['x-forwarded-proto'] = 'https';
+        reverse.ws(req, socket, head);
+    });
+    servers.push(front);
+    const frontPort = await listen(front);
+    const throughTls = await new Promise((resolve, reject) => {
+        const req = https.request({
+            host: '127.0.0.1', servername: 'localhost', port: frontPort, ca: fs.readFileSync(cert),
+            headers: { Host: sessions[0].host, Cookie: sessions[0].gatewayCookie }
+        }, res => { const chunks = []; res.on('data', chunk => chunks.push(chunk)); res.on('end', () => resolve(Buffer.concat(chunks).toString())); });
+        req.on('error', reject);
+        req.end();
+    });
+    assert.equal(throughTls, 'gateway-ready');
+    await new Promise((resolve, reject) => {
+        const ws = new WebSocket('wss://127.0.0.1:' + frontPort + '/', {
+            servername: 'localhost', ca: fs.readFileSync(cert),
+            headers: {
+                Host: sessions[0].host, Origin: 'https://' + sessions[0].host,
+                Cookie: sessions[0].gatewayCookie
+            }
+        });
+        ws.once('error', reject);
+        ws.once('open', () => ws.send('gateway-websocket'));
+        ws.once('message', data => {
+            try {
+                assert.equal(data.toString(), 'gateway-websocket');
+                ws.close();
+            } catch (error) {
+                ws.terminate();
+                reject(error);
+            }
+        });
+        ws.once('close', resolve);
+    });
+
+    const agent = new https.Agent({ keepAlive: true, maxSockets: 128, ca: fs.readFileSync(cert) });
+    t.after(() => agent.destroy());
+    const leaseStart = Date.now();
+    const leases = gateways.map((gateway, i) => new Promise((resolve, reject) => {
+        const req = https.request({
+            host: '127.0.0.1', servername: 'localhost', port: enrollmentPort, path: '/api/enroll/lease',
+            method: 'POST', agent,
+            headers: { Authorization: 'Bearer ' + secrets[i], 'Content-Type': 'application/json' }
+        }, res => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+        req.on('error', reject);
+        req.end(JSON.stringify({ id: gateway.id, ...(i < 100 ? {
+            hostname: 'branch-' + i + '.example.net', publicIpv4: i === 99 ? '8.8.8.8' : null
+        } : {}) }));
+    }));
+    const leaseStatuses = await Promise.all(leases);
+    const leaseMs = Date.now() - leaseStart;
+    t.diagnostic('10,000 TLS lease requests with 100 SSH sessions open: ' + leaseMs + ' ms');
+    assert.ok(leaseStatuses.every(status => status === 204));
+    const identitySearch = await dashboard('/?q=branch-99.example.net');
+    assert.equal((identitySearch.body.match(/<td class="gateway-label">/g) || []).length, 1);
+    assert.match(identitySearch.body, />Gateway 99<\/a><\/td>/);
+    assert.match(identitySearch.body, /<\/div><\/td><td>branch-99\.example\.net<\/td><td>8\.8\.8\.8<\/td>/);
+    assert.match((await dashboard('/?q=branch-98.example.net')).body,
+        /<td>branch-98\.example\.net<\/td><td><span class="muted">Unavailable<\/span><\/td>/);
+});
+
+test('gateway registration, labels, addresses and revocations persist without legacy JSON after restart', { timeout: 20000 }, async t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-restart-test-'));
+    const file = path.join(directory, 'gateways.json');
+    const probe = net.createServer();
+    const port = await listen(probe);
+    await new Promise(resolve => probe.close(resolve));
+    const addressProbe = net.createServer();
+    const addressPort = await listen(addressProbe);
+    await new Promise(resolve => addressProbe.close(resolve));
+    const apiProbe = net.createServer();
+    const apiPort = await listen(apiProbe);
+    await new Promise(resolve => apiProbe.close(resolve));
+    const registrationToken = 'a'.repeat(64);
+    const addressToken = 'b'.repeat(64);
+    const gateway = {
+        id: 'branch', name: 'Branch', webHost: 'localhost', webPort: 443,
+        browserPort: 11000, webTunnelPort: 11001, sshTunnelPort: 11002,
+        sshFingerprint: 'SHA256:' + 'A'.repeat(43),
+        addressTokenHash: createHash('sha256').update(addressToken).digest('hex')
+    };
+    fs.writeFileSync(file, JSON.stringify([gateway]));
+    const environment = {
+        ...process.env, GATEWAY_DATA_DIR: directory, GATEWAYS_FILE: file,
+        PORTAL_PORT: String(port), GATEWAY_ADDRESS_PORT: String(addressPort),
+        GATEWAY_ENROLLMENT_DISABLED: 'true', GATEWAY_REGISTRATION_TOKEN: registrationToken, GATEWAY_API_PORT: String(apiPort),
+        PORTAL_PUBLIC_ORIGIN: portalOrigin, GATEWAY_PUBLIC_DOMAIN: ''
+    };
+    let child;
+    const stop = async () => {
+        if (child && child.exitCode === null) {
+            const exited = once(child, 'exit');
+            child.kill();
+            await exited;
+        }
+    };
+    t.after(async () => {
+        await stop();
+        fs.rmSync(directory, { recursive: true, force: true });
+    });
+    const start = async initial => {
+        child = spawn(process.execPath, [path.join(root, 'server.js')], {
+            cwd: directory, env: environment, stdio: ['ignore', 'pipe', 'pipe']
+        });
+        const setupToken = initial ? setupTokenFrom(child) : undefined;
+        for (let i = 0; i < 100; i++) {
+            try {
+                if ((await request(port, portalHost, '/')).status === 200) return setupToken;
+            } catch (error) {
+                if (error.code !== 'ECONNREFUSED') throw error;
+            }
+            if (child.exitCode !== null) throw new Error('Restart fixture exited: ' + child.exitCode);
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        throw new Error('Restart fixture failed to start.');
+    };
+    const token = await start(true);
+    const post = (url, values, cookie) => request(port, portalHost, url, {
+        method: 'POST', headers: { Origin: portalOrigin, ...(cookie ? { Cookie: cookie } : {}) },
+        body: new URLSearchParams(values).toString()
+    });
+    assert.equal((await post('/setup', { token, password: 'persistent-password', confirmation: 'persistent-password' })).status, 303);
+    const login = await post('/login', { username: 'admin', password: 'persistent-password' });
+    const cookie = login.headers['set-cookie'][0].split(';')[0];
+    assert.equal((await post('/gateway-label?id=branch', { label: 'North Branch' }, cookie)).status, 303);
+    const added = { ...gateway, id: 'retired', name: 'Retired', browserPort: 11003, webTunnelPort: 11004, sshTunnelPort: 11005 };
+    // In remote mode the provisioning API is never reachable through the public listener.
+    assert.equal((await request(port, portalHost, '/api/gateways', {
+        method: 'POST', headers: { Authorization: 'Bearer ' + registrationToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify(added)
+    })).status, 404);
+    assert.equal((await request(apiPort, 'portal.example.com', '/api/gateways', {
+        method: 'POST', headers: { Authorization: 'Bearer ' + registrationToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify(added)
+    })).status, 421);
+    assert.equal((await request(apiPort, 'localhost:' + apiPort, '/api/gateways', {
+        method: 'POST', headers: { Authorization: 'Bearer ' + registrationToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify(added)
+    })).status, 201);
+    assert.equal((await post('/unregister?id=retired', {}, cookie)).status, 303);
+    assert.equal((await request(addressPort, 'localhost:' + addressPort, '/api/gateways/branch/address', {
+        method: 'POST', headers: { Authorization: 'Bearer ' + addressToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ip: '192.168.10.55' })
+    })).status, 200);
+    assert.equal(fs.existsSync(file + '.addresses.json'), false);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), [gateway]);
+    await stop();
+    fs.unlinkSync(file);
+    await start(false);
+    const newLogin = await post('/login', { username: 'admin', password: 'persistent-password' });
+    assert.equal(newLogin.status, 303);
+    const newCookie = newLogin.headers['set-cookie'][0].split(';')[0];
+    const dashboard = await request(port, portalHost, '/?q=192.168.10.55', { headers: { Cookie: newCookie } });
+    assert.match(dashboard.body, /North Branch/);
+    assert.match(dashboard.body, /192\.168\.10\.55 <span class="muted">\(last known\)<\/span>/);
+    const revoked = await request(port, portalHost, '/?q=retired', { headers: { Cookie: newCookie } });
+    assert.match(revoked.body, /No gateways match/);
+    assert.equal((await request(apiPort, 'localhost:' + apiPort, '/api/gateways', {
+        method: 'POST', headers: { Authorization: 'Bearer ' + registrationToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify(added)
+    })).status, 410);
+    assert.equal((await request(port, portalHost, '/portal.css')).status, 200);
+});

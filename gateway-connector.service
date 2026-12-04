@@ -1,0 +1,16 @@
+[Unit]
+Description=Gateway Access reverse SSH tunnel
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=gateway-tunnel
+EnvironmentFile=-/etc/gateway-access/connector.env
+ExecStart=/bin/sh /usr/local/lib/gateway-access/connector.sh --once tunnel@RELAY_PUBLIC_NAME 20101 20102 8443
+Restart=always
+RestartSec=10s
+
+[Install]
+WantedBy=multi-user.target
