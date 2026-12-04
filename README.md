@@ -12,6 +12,14 @@ Browser ──HTTPS──► reverse proxy ──► portal container (127.0.0.1
                                             gateway ──outbound SSH───────────┘   (enrolls over HTTPS once)
 ```
 
+## how to install docker
+
+```sh
+sudo apt update
+sudo apt install -y docker.io docker-compose-v2
+sudo systemctl enable --now docker
+```
+
 ## Install
 
 Requirements: a Linux server with Docker Engine 24 or newer, the Compose plugin and Python 3.9+. Run as root from the project folder:
