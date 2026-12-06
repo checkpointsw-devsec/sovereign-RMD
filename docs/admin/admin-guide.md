@@ -1,6 +1,6 @@
 # Gateway Access – Administrator guide
 
-This guide is for the administrators who install, configure and operate the Gateway Access portal. The deployment team's guide is [deployment-guide.md](deployment-guide.md).
+This guide is for the administrators who install, configure and operate the Gateway Access portal. See the [deployment team guide](../deployment/deployment-guide.md) for gateway deployment.
 
 Gateway Access gives a second, independent way to reach gateways. Each gateway opens an outbound SSH tunnel to a relay, and authorized staff open the gateway's web UI or an SSH terminal through the portal. The portal runs on **Linux, as a Docker container**.
 
@@ -17,9 +17,9 @@ Browser ──HTTPS──► reverse proxy ──► portal container (127.0.0.1
 | Portal server | Runs the portal container, its database and the enrollment listener | Linux server, always on, with Docker Engine 24 or newer and the Compose plugin. Python 3.9+ for the installer. |
 | SSH relay | Receives the gateways' outbound tunnels | OpenSSH server. Recommended: the portal server itself, dedicated to Gateway Access. |
 | Reverse proxy | Publishes the portal to remote staff over HTTPS | Included: the `proxy` container (nginx, port 443), set up by the installer in remote mode. Port 443 must be free on the host. |
-| DNS and certificates | Browser access and gateway enrollment | Optional `portal.<domain>` (an IP address also works; gateways need no DNS records), a certificate for it, and one for the enrollment URL (the installer creates self-signed ones) |
+| DNS and certificates | Browser access and gateway enrollment | Remote web access requires an administrative origin and dedicated gateway hostnames, with TLS coverage for each. The enrollment listener uses a separate certificate. |
 
-The container uses **host networking**. The portal binds only to the host's `127.0.0.1`, and it reaches the gateway tunnel ports that the relay's sshd opens on the host's loopback interface. Docker publishes no ports. The listeners on network interfaces are the enrollment listener and, in remote mode, the HTTPS proxy on port 443 with the gateway browser ports redirected to it.
+The container uses **host networking**. The portal binds only to the host's `127.0.0.1`, and it reaches the gateway tunnel ports that the relay's sshd opens on the host's loopback interface. Docker publishes no ports. The listeners on network interfaces are the enrollment listener and, in remote mode, the HTTPS proxy on port 443.
 
 Network flows to open (scope each rule to the listed sources only):
 
@@ -27,8 +27,7 @@ Network flows to open (scope each rule to the listed sources only):
 | --- | --- | --- | --- |
 | Gateways | Portal server | Enrollment port, for example TCP 18444 (HTTPS) | Enrollment and lease checks |
 | Gateways | Relay | TCP 22 (SSH) | The tunnel |
-| Staff networks | Reverse proxy | TCP 443 | Portal |
-| Staff networks | Reverse proxy | Gateway browser ports, for example TCP 20000–32000 | Gateway web UIs (`https://<portal host>:<browser port>`) |
+| Staff networks | Reverse proxy | TCP 443 | Portal and gateway web UIs |
 | Portal server | Relay | TCP 22 | Installing and removing gateway keys (only when the relay is a separate host) |
 
 The portal listener (`8080`), the provisioning API port and the address-report port are bound to `127.0.0.1` and must never be opened in a firewall.
@@ -62,14 +61,14 @@ The installer:
 5. in remote mode, enables the HTTPS proxy container and creates a self-signed certificate in `certs/` if none exists (see [section 6](#6-remote-access-through-a-reverse-proxy));
 6. sets up gateway enrollment until it is configured: the enrollment TLS files in `data/tls/`, the local relay account and tunnel port firewall, and the settings in the portal (see [section 5](#5-configure-enrollment));
 7. builds the image (or pulls a prebuilt one, see [section 8](#prebuilt-image-from-a-registry)) and starts the containers;
-8. in remote mode, redirects the gateway browser ports to the proxy (`gateway-browser-ports.service`);
+8. removes the old gateway browser-port redirect on an upgrade;
 9. tells you how to read the setup token.
 
 The project contains no keys, certificates, passwords or database. Everything secret is created on the server during installation and first start. The server needs `openssl`, `iptables` and `openssh-server` (for the local relay).
 
 The container runs as an unprivileged user with a read-only file system, no Linux capabilities and `no-new-privileges`. It restarts automatically.
 
-Running the installer again upgrades the image and keeps `data/` and the settings. To move an existing installation, stop the old portal and copy its whole `data/` folder into the project folder before running the installer.
+Running the installer again upgrades the image and keeps `data/` and administrator-managed settings in `portal.env`, including `GATEWAY_ENROLLMENT_DISABLED` and `GATEWAY_REGISTRATION_CA_FILE`. To move an existing installation, stop the old portal and copy its whole `data/` folder into the project folder before running the installer.
 
 Manual alternative: copy `portal.env.example` to `portal.env` and edit it. Then run `sudo chown -R 10001:10001 data && sudo chmod 700 data`, and start with `docker compose up -d --build`.
 
@@ -157,9 +156,9 @@ The installer also sets up these files and settings:
 
 > **The relay account is also the address gateways connect to.** Bundles and enrollment answers give it to the gateways, so it must be an address they can reach, never `127.0.0.1` or `localhost`. Otherwise each gateway connects to its own SSH server and fails with "REMOTE HOST IDENTIFICATION HAS CHANGED". If you correct the address and the relay host key stays the same, run `sudo python3 install-portal.py --reconfigure-enrollment`. It moves existing gateways to the new address; then rerun the enrollment script on each affected gateway.
 
-The listener starts right away. Later reruns keep the stored settings. Change them in **Enrollment → Settings**, or rerun with `--reconfigure-enrollment`. Existing files in `data/tls/` are never overwritten.
+Later installer reruns keep the stored listener settings. To change the enrollment IP, run `sudo python3 install-portal.py --reconfigure-enrollment --enrollment-ip <new-ip>`. The installer verifies that the certificate's IP subject alternative name matches the requested IP, that the certificate is currently valid and that the private key matches. It renews an installer-issued certificate as needed using the existing enrollment CA, so gateways keep trusting the same CA. Distribute new bundles or update connector profiles to use the new endpoint.
 
-To use your own enrollment certificate, replace `data/tls/enrollment.crt` (full chain) and `data/tls/enrollment.key`. If it comes from a public CA, clear **Enrollment CA path**. Then run `sudo python3 install-portal.py --yes` to reset the file permissions, and `docker compose restart portal`. To renew the self-signed certificate (for example for a new listen IP), delete `enrollment.crt` and `enrollment.key` and rerun the installer with `--reconfigure-enrollment`. It issues a new certificate from the same CA, so existing bundles stay valid.
+For an externally managed certificate, install a matching, valid certificate and key at the configured paths before reconfiguring to a new IP. The installer preserves these files and stops on a mismatch. For a certificate issued by a public CA, clear **Enrollment CA path** in **Enrollment → Settings**. Rerun the installer to set permissions on files in `data/tls/`, then apply saved listener settings with `docker compose restart portal`.
 
 **Manual setup** (separate relay, or after `--no-enrollment`):
 
@@ -185,14 +184,30 @@ To use your own enrollment certificate, replace `data/tls/enrollment.crt` (full 
 5. Run `docker compose restart portal`. The settings page then shows **Enrollment listener running**.
 6. On the relay, turn off password sign-in for the tunnel account by adding `PasswordAuthentication no` under `Match User tunnel`, then restart sshd.
 
+### Repair a malformed portal relay key
+
+If the portal reports that its saved relay SSH key is malformed or mismatched, stop the portal and print a replacement public key from the repaired record.
+
+```sh
+docker compose stop portal
+docker compose run --rm --no-deps portal node Configure-Enrollment.js repair-relay-key
+```
+
+On the relay, replace the portal's management key entry in the relay account's `authorized_keys` with the printed key and keep its `from=` restriction. Leave the individual gateway tunnel key entries in place. Start the portal and verify that it can authenticate to the relay.
+
+```sh
+docker compose up -d portal
+docker compose exec -T portal node Configure-Enrollment.js test-relay
+```
+
 ### Global (reusable) enrollment: recommended for large rollouts
 
 1. On **Enrollment → Settings**, under **Global reusable enrollment**:
    - Turn on **Enable global reusable enrollment**.
-   - Choose the **Identity source**. The default is the MAC address of the `Mgmt` interface, which gives IDs such as `gw7FCBF460`.
+   - Choose the **Identity source**. The default is the MAC address of the `Mgmt` interface, which gives IDs such as `gw7fcbf460`. Existing gateways keep their stored IDs.
    - Set the **Gateway web UI defaults** (HTTPS host name and port, normally `443`).
    - Set the **Port allocation** range.
-   - Leave **Allow global re-enrollment of revoked gateways** off unless you want the deployment team to restore revoked gateways without you.
+   - Enable **Allow global re-enrollment of revoked gateways** if gateways that retain their device credential should be able to restore access using a current global bundle.
 2. Save.
 3. Open **Enrollment → Global bundle**:
    - Click **Generate** for a new secret.
@@ -203,13 +218,11 @@ To use your own enrollment certificate, replace `data/tls/enrollment.crt` (full 
 
 Each gateway creates its own SSH key and device credential on first contact. The bundle secret is used only to enroll. When the rollout is done or a copy may have leaked, click **Revoke reusable bundle now**. Enrolled gateways keep working.
 
-**Running the bundle again is always safe**, so the deployment team can rerun it to fix a gateway:
+Rerunning a current global bundle with the saved tunnel key and device credential reuses the registration and replaces a connector still running from an earlier run.
 
-- It reuses the saved key and returns the same gateway ID; no duplicate is created.
-- A connector still running from an earlier run (for example in another shell) is stopped and replaced.
-- A gateway that lost its saved key (`~/.ssh/gateway-access-*` deleted, or reinstalled with the same SSH host key) keeps its ID and ports. The old registration must be offline: tunnel down and no lease for 2 minutes. The portal removes the old relay key, installs the new one, and logs and alerts `gateway_rekeyed`.
-- While the old registration is still online, the run fails with "still connected with its previous key" (HTTP 409). Stop the other connector, wait 2 minutes, run it again.
-- A gateway you unregistered is only restored when **Allow global re-enrollment of revoked gateways** is on.
+- **Lost tunnel key.** Recovery requires the saved device credential `~/.ssh/gateway-access-automatic.token`, the same gateway identity and SSH host fingerprint, a down tunnel and at least two minutes since the last lease. The portal keeps the ID and ports, replaces the relay key, and records `gateway_rekeyed` in the audit log and alerts.
+- **Lost device credential.** Unregister the old gateway, finish relay key cleanup if requested, and use **Prepare re-enrollment** to generate a fresh individual replacement bundle. Transfer it securely to the deployment team.
+- **Revoked registration.** Global restoration requires a current bundle, the saved device credential and **Allow global re-enrollment of revoked gateways**. An administrator can issue an individual replacement bundle instead.
 
 ### Individual enrollment: one gateway with an administrator-chosen ID
 
@@ -242,17 +255,23 @@ The bundle appears in **Enrollment → Bundle files**.
 
 In remote mode the installer runs the HTTPS reverse proxy as a second container, `proxy` (nginx, host networking, TLS on port 443). It forwards every request to the portal on `127.0.0.1:PORTAL_PORT` and keeps the original `Host` header. It also supports WebSockets, overwrites `X-Forwarded-Proto` with `https` and appends the client address to `X-Forwarded-For`. Its log contains no query strings, cookies or `Authorization` headers. The configuration is in `proxy/`. The installer enables the container with `COMPOSE_PROFILES=proxy` in `.env`, so `docker compose up -d` starts it too.
 
-**Gateway web UIs without DNS.** Each gateway opens at `https://<portal host>:<browser port>`, for example `https://portal.example.com:20006`. The browser port is assigned at enrollment from the tunnel port range. The installer installs `gateway-browser-ports.service`. It redirects that range on the server's own addresses (IPv4 and IPv6, not loopback) to the proxy on port 443, except the enrollment port. nginx forwards `Host` with the port (`$http_host`), and the portal picks the gateway from it. Ports without an active gateway answer 421. Browsers share cookies across ports, so the portal gives each gateway's cookies the prefix `gw<browser port>_` and forwards only a gateway's own cookies to it (see the README, "Local and remote mode").
+Set `PORTAL_PUBLIC_ORIGIN` in `portal.env` to your administrative HTTPS URL, such as `https://portal.example.com`. Gateway web UIs use separate hostnames on the same HTTPS port. Choose one hostname configuration in `portal.env`.
 
-1. Set `PORTAL_PUBLIC_ORIGIN` in `portal.env` (the installer asks for it). Use a DNS name such as `https://portal.example.com`, with A and AAAA records for IPv4 and IPv6, or an IP address such as `https://192.0.2.10`. Gateways need no DNS records.
-2. Make sure nothing else on the host uses port 443 or the tunnel port range.
-3. Open TCP 443 and the tunnel port range (for example 20000–32000) to staff networks.
-4. Profiles created by hand (**Enrollment → Gateway profiles**) must use a browser port inside the tunnel port range, otherwise their web UI is not reachable.
-5. After changing the tunnel port range in **Enrollment → Settings**, rerun `sudo python3 install-portal.py --yes` to update the redirect.
+- **Explicit hostnames.** Set `GATEWAY_PUBLIC_HOSTS_FILE=/app/config/gateway-public-hosts.json` and create `config/gateway-public-hosts.json`. The container account (UID 10001) needs read access. Keys are gateway IDs, and values are DNS hostnames. Each gateway must have a different registrable domain from the portal and other gateways. For example, with `portal.example.com` as the administrative host:
 
-**Certificate.** The proxy uses `certs/portal.crt` (server certificate followed by any intermediate certificates) and `certs/portal.key` (unencrypted private key). If neither file exists, the installer creates a self-signed certificate for the portal host name or IP address, valid for 825 days. A certificate is valid on every port, so it also covers the gateway web UIs. Browsers warn about it until you replace it. The installer never overwrites existing files.
+  ```json
+  {
+    "gateway-a": "portal-ui.gateway-a.net",
+    "gateway-b": "portal-ui.gateway-b.net"
+  }
+  ```
 
-To replace the certificate with one for the portal host name or IP address:
+  Point each hostname to the reverse proxy. Assign a fresh hostname when replacing a gateway with a new device so the new device gets its own browser cookie storage. Restart the portal after changing the file. A gateway must have a mapping before it can open its web UI.
+- **Wildcard hostnames.** Set `GATEWAY_PUBLIC_DOMAIN` to a suffix that you control, or pass `--gateway-public-domain <suffix>` to the installer. The suffix and each of its DNS parents must appear in the Public Suffix List recognized by supported browsers, including its private section where applicable. Keep the administrative hostname outside this suffix. Point `*.<suffix>` at the reverse proxy. The portal assigns names of the form `gw-<browserPort>-<32 hex digits>.<suffix>`.
+
+Gateway web access requires valid hostname settings. Invalid configuration disables remote gateway web launches. The administrative portal and browser SSH remain available. On upgrade, the installer removes the legacy `gateway-browser-ports.service` redirect. Close any staff firewall rules for the old browser port range and reopen gateway web UIs from the portal.
+
+**Certificate.** For the bundled proxy, `certs/portal.crt` holds the server certificate followed by intermediates, and `certs/portal.key` holds the private key. Use a single certificate covering the administrative hostname and the mapped gateway names, or the administrative hostname and `*.<suffix>` for wildcard mode. If neither file exists, the installer creates a self-signed certificate covering the administrative origin and any configured wildcard. Install a browser-trusted certificate covering the explicit hostnames when using the map. To replace the existing pair:
 
 ```sh
 cd /opt/gateway-access
@@ -263,20 +282,16 @@ sudo chmod 644 certs/portal.crt && sudo chmod 600 certs/portal.key
 sudo docker compose restart proxy
 ```
 
-To get a new self-signed certificate (for example after changing the portal URL), delete both files and run the installer again.
-
-**Your own proxy instead.** To use an existing proxy, remove the `COMPOSE_PROFILES=proxy` line from `.env` and run `docker compose --profile proxy rm --stop --force proxy`. The proxy must meet the requirements above, accept the browser ports and pass `Host` with the port. Caddy example:
+**Your own proxy.** To use an existing proxy, remove the `COMPOSE_PROFILES=proxy` line from `.env` and run `docker compose --profile proxy rm --stop --force proxy`. Configure the proxy to accept the administrative and gateway hostnames and forward their original `Host` header, including any explicit port. An explicit-hostname example with Caddy:
 
 ```caddyfile
-portal.example.com {
-    tls /etc/caddy/portal-cert.pem /etc/caddy/portal-key.pem
+portal.example.com, portal-ui.gateway-a.net, portal-ui.gateway-b.net {
+    tls /etc/caddy/fullchain.pem /etc/caddy/private-key.pem
     reverse_proxy 127.0.0.1:8080 {
         header_up X-Forwarded-Proto https
     }
 }
 ```
-
-Caddy forwards the client's `Host` header unchanged, including the browser port. The browser ports reach it through the same firewall redirect to port 443 (`gateway-browser-ports.service`, set up by the installer in remote mode).
 
 In remote mode the portal refuses provisioning API calls that arrive through the proxy. Automation runs on the portal server against `http://localhost:8081` (`GATEWAY_API_PORT`).
 
@@ -291,6 +306,7 @@ In remote mode the portal refuses provisioning API calls that arrive through the
 - Set `PORTAL_REQUIRE_MFA=true` (the installer default) so every user must set up two-step verification at first sign-in.
 - If a user loses their device: **Users → Manage → Reset two-step verification**.
 - If an account may be compromised: **Users → Manage → Sign out everywhere**, then **Disable user** or **Reset password**.
+- Password changes, resets and account-wide or other-session sign-out cancel pending two-step sign-ins.
 - Sessions end after 15 minutes without activity and 8 hours at most.
 - Sign-in is throttled per user (10 failures) and per source address (30 failures) for 5 minutes.
 
@@ -357,7 +373,7 @@ Store the backup encrypted and with the same access restrictions as the live fol
 ### Upgrade
 
 1. Back up as above.
-2. Replace the program files in the project folder, keeping `data/`, `config/`, `certs/`, `portal.env` and `.env`.
+2. Replace the program files in the project folder, keeping `data/`, `config/`, `certs/`, `portal.env` and `.env`. Configure dedicated gateway hostnames and TLS coverage before restarting a remote installation. [Remote access setup](#6-remote-access-through-a-reverse-proxy)
 3. Run `sudo python3 install-portal.py --yes`. It rebuilds the image with the latest base image (or pulls the configured prebuilt image, see below), pulls the latest proxy image, and database upgrades run automatically when the container starts.
 4. Download the global bundle again so gateways get the latest connector scripts.
 
@@ -396,7 +412,9 @@ openssl s_client -connect 127.0.0.1:443 </dev/null 2>/dev/null | openssl x509 -n
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PORTAL_PORT` | `8080` | Portal listener on the host's `127.0.0.1` |
-| `PORTAL_PUBLIC_ORIGIN` | unset | Remote mode behind the reverse proxy. Gateway web UIs open at `<origin>:<browser port>`. (`GATEWAY_PUBLIC_DOMAIN` is no longer used.) |
+| `PORTAL_PUBLIC_ORIGIN` | unset | Administrative origin in remote mode behind the reverse proxy |
+| `GATEWAY_PUBLIC_HOSTS_FILE` | unset | Path to the dedicated gateway hostname map inside the container |
+| `GATEWAY_PUBLIC_DOMAIN` | unset | Public Suffix List suffix for generating gateway hostnames, used as an alternative to the hostname map |
 | `GATEWAY_API_PORT` | unset | Loopback-only provisioning API (needed for automation in remote mode) |
 | `PORTAL_REQUIRE_MFA` | `false` (installer: `true`) | Require two-step verification for everyone |
 | `PORTAL_IDLE_TIMEOUT_MINUTES` | `15` | Inactivity sign-out (1–15) |
@@ -404,6 +422,7 @@ openssl s_client -connect 127.0.0.1:443 </dev/null 2>/dev/null | openssl x509 -n
 | `GATEWAY_MAX_TERMINALS`, `GATEWAY_MAX_TERMINALS_PER_USER` | `100`, `10` | Browser SSH sessions overall and per user |
 | `GATEWAY_ADDRESS_PORT` | unset | Loopback listener for private gateway address reports |
 | `GATEWAY_ENROLLMENT_DISABLED` | unset | `true` turns off the enrollment listener |
+| `GATEWAY_REGISTRATION_CA_FILE` | unset | CA bundle for gateways registered through the provisioning API |
 
 Never put secrets in `portal.env`. Apply changes with `docker compose up -d`.
 
@@ -419,9 +438,10 @@ Never put secrets in `portal.env`. Apply changes with `docker compose up -d`.
 | Several registrations of one gateway (`gwXXXXXXXX`, `gwXXXXXXXX-1a2b3c4d`) | Click **Clean up N older** in the gateway list on the current registration. Unregistered and offline older registrations are removed with their profiles. |
 | Web UI shows "Gateway HTTPS unavailable" | The connector is offline, or the certificate changed. Open **Manage gateway → HTTPS certificate**. |
 | Remote users get HTTP 400 "HTTPS reverse proxy required" | The proxy is not setting `X-Forwarded-Proto: https`. |
-| Gateway web UI: "connection refused" or timeout on `https://<portal>:<port>` | Open the tunnel port range to staff networks, check `systemctl status gateway-browser-ports` (rerun the installer after changing the port range), and that the gateway's tunnel is up. |
+| Gateway web UI connection or certificate error | Check that the gateway hostname resolves to the proxy, TCP 443 is reachable, and the proxy certificate covers that name. |
+| "Gateway web access unavailable" | Check that the gateway has a hostname assignment and that the hostname settings pass validation. Open the gateway from the portal. |
 | Rerunning the bundle fails with "still connected with its previous key" (409) | The gateway lost its saved key while its old registration is still online. Stop the other connector (or wait for the old tunnel to drop), wait 2 minutes, run the bundle again. |
 | Alerts do not arrive | **Alerts → Save and send test alert** shows the result per channel. `docker compose logs portal` shows `alert_delivery` errors with a code or HTTP status. |
-| Gateway web UI answers 421 | No active gateway uses that browser port. Open the gateway from the portal again. |
+| Gateway web UI answers 421 | The request used an obsolete or unrecognized hostname. Open the gateway from the portal again. |
 | Browser shows "connection refused" for the portal URL | The proxy is not running: `docker compose ps` should list `gateway-portal-proxy`. Check `docker compose logs proxy`, that `certs/portal.crt` and `certs/portal.key` exist, and that nothing else uses port 443. In local mode there is no proxy; use `http://localhost:8080` on the server. |
 | Installer: "Port 443 is already used by another program" | Another web server (for example nginx or Apache installed on the host) owns port 443. Remove its HTTPS site or stop it. |

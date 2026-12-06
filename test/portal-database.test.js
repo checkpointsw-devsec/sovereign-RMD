@@ -6,7 +6,6 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { utils } = require('ssh2');
 const { openDatabase } = require('../lib/portal-database');
 const { PortalAuth } = require('../lib/portal-auth');
 const { saveSettings, importEnrollment, saveProfile } = require('../lib/enrollment-database');
@@ -57,7 +56,7 @@ test('enrollment import validates TLS, encrypts relay credential, and generator 
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-enrollment-test-'));
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
     const hostKey = path.join(directory, 'relay.pub');
-    fs.writeFileSync(hostKey, utils.generateKeyPairSync('ed25519').public);
+    fs.copyFileSync(require.resolve('ssh2/test/fixtures/keyParser/openssh_new_ed25519.pub'), hostKey);
     const file = path.join(directory, 'old.json');
     const registry = path.join(directory, 'gateways.json');
     fs.writeFileSync(registry, '[]');

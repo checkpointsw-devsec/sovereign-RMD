@@ -143,7 +143,12 @@ test('portal security controls: headers, scoped API tokens, report-port isolatio
     const api = (method, url, body, bearer = apiToken) => request(port, url, {
         method, headers: { Authorization: 'Bearer ' + bearer, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body)
     });
-    const tunnelKey = () => utils.generateKeyPairSync('ed25519').public.split(' ').slice(0, 2).join(' ');
+    const tunnelKey = () => {
+        const { publicKey } = require('node:crypto').generateKeyPairSync('ed25519');
+        const key = publicKey.export({ type: 'spki', format: 'der' }).subarray(-32);
+        const header = Buffer.from('0000000b7373682d6564323535313900000020', 'hex');
+        return 'ssh-ed25519 ' + Buffer.concat([header, key]).toString('base64');
+    };
     const first = {
         id: 'branch-one', name: 'Branch one', webHost: 'localhost', webPort: 443, browserPort: 21001, webTunnelPort: 21002,
         sshTunnelPort: 21003, sshFingerprint: 'SHA256:' + 'A'.repeat(43), tunnelPublicKey: tunnelKey(), reportRelayPort: 18080
@@ -155,6 +160,7 @@ test('portal security controls: headers, scoped API tokens, report-port isolatio
         tunnelPublicKey: tunnelKey(), reportRelayPort: first.sshTunnelPort };
     assert.equal((await api('POST', '/api/gateways', second)).status, 400);
     assert.equal((await api('DELETE', '/api/gateways/branch-one')).status, 401, 'register scope cannot unregister');
+    assert.equal((await api('DELETE', '/api/gateways/gw7FCBF460')).status, 401, 'legacy uppercase IDs reach the same authorization');
 
     // Local gateway listeners use their own loopback address so gateway pages cannot share cookies.
     const dashboard = await request(port, '/', { headers: { Cookie: cookie } });
@@ -185,10 +191,33 @@ test('portal security controls: headers, scoped API tokens, report-port isolatio
     assert.equal(verified.status, 303);
     cookie = sessionFrom(verified);
 
+    const pendingLogin = async () => {
+        const response = await post('/login', { username: 'admin', password: adminSecret });
+        assert.equal(response.status, 200);
+        return response.headers['set-cookie'].find(value => value.startsWith('portal_login=')).split(';')[0];
+    };
+    const expectExpired = async pendingCookie => {
+        const response = await post('/login/mfa', { code: totp.code(secret, totp.currentStep()) }, pendingCookie);
+        assert.equal(response.status, 401);
+        assert.match(response.body, /Your sign-in expired/);
+        assert.equal(response.headers['set-cookie'].some(value => value.startsWith('portal_session=')), false);
+    };
+    const beforeSignout = await pendingLogin();
+    assert.equal((await post('/account/sessions', { action: 'others' }, cookie)).status, 303);
+    await expectExpired(beforeSignout);
+    assert.match((await request(port, '/password', { headers: { Cookie: cookie } })).body, /Active sessions/);
+
     const auditLog = await request(port, '/audit', { headers: { Cookie: cookie } });
     for (const event of ['api token created', 'gateway registered', 'portal mfa enabled', 'portal mfa failed', 'portal login failed']) {
         assert.match(auditLog.body, new RegExp(event), event);
     }
+
+    const beforeReset = await pendingLogin();
+    const newPassword = randomBytes(18).toString('base64url');
+    assert.equal((await post('/password', { current: adminSecret, password: newPassword, confirmation: newPassword }, cookie)).status, 303);
+    await expectExpired(beforeReset);
+    assert.equal((await post('/login', { username: 'admin', password: adminSecret })).status, 401);
+    assert.match((await post('/login', { username: 'admin', password: newPassword })).body, /Two-step verification/);
 
     // Per-source throttling stops spraying one password across many usernames.
     for (let i = 0; i < 30; i++) await post('/login', { username: 'spray-' + i, password: otherSecret });
@@ -207,7 +236,7 @@ test('relay sign-in can switch to the portal SSH key and then keeps no relay pas
         fs.rmSync(directory, { recursive: true, force: true });
     });
     const hostKey = path.join(directory, 'relay.pub');
-    fs.writeFileSync(hostKey, utils.generateKeyPairSync('ed25519').public);
+    fs.copyFileSync(require.resolve('ssh2/test/fixtures/keyParser/openssh_new_ed25519.pub'), hostKey);
     const settings = {
         listenHost: '127.0.0.1', port: 18444,
         tlsCertFile: require.resolve('ssh2/test/fixtures/https_cert.pem'), tlsKeyFile: require.resolve('ssh2/test/fixtures/https_key.pem'),

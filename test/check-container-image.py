@@ -1,0 +1,81 @@
+"""Verify the Docker build context and every image layer using a synthetic installation."""
+
+import json
+import shutil
+import subprocess
+import tarfile
+import tempfile
+from pathlib import Path
+from uuid import uuid4
+
+
+PROJECT = Path(__file__).resolve().parents[1]
+APP_FILES = ('package.json', 'package-lock.json', 'server.js', 'Configure-Enrollment.js',
+             'Generate-GatewayBootstrap.js', 'Import-Enrollment.js', 'portal.css', 'connector.sh',
+             'gateway-enrollment.sh', 'gateway-bootstrap.sh.in')
+PRIVATE_FILES = ('data/portal.sqlite3', 'data/enrollment.key', 'data/bundles/device-enroll.sh',
+                 'data/tls/enrollment.key', 'config/private.pem', 'certs/portal.key', 'portal.env',
+                 '.env', '.env.local', '.git/config', 'node_modules/private.js', 'device-enroll.sh',
+                 'lib/private.key', 'lib/browser/private.pem', 'lib/data/private.js')
+
+
+def build_context(destination, sentinel):
+    sources = [PROJECT / name for name in (*APP_FILES, 'Dockerfile', '.dockerignore')]
+    sources.extend(PROJECT.glob('lib/*.js'))
+    sources.extend(PROJECT.glob('lib/browser/*.js'))
+    for source in sources:
+        target = destination / source.relative_to(PROJECT)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    for name in PRIVATE_FILES:
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(sentinel)
+
+
+def verify_images(archive, images, sentinel):
+    with tarfile.open(archive, 'r') as saved:
+        manifest = json.load(saved.extractfile('manifest.json'))
+        for image, prefix in images.items():
+            entry = next(item for item in manifest if image in item['RepoTags'])
+            paths = set()
+            for name in entry['Layers']:
+                with tarfile.open(fileobj=saved.extractfile(name), mode='r|*') as layer:
+                    for member in layer:
+                        if not member.isfile():
+                            continue
+                        paths.add(member.name.lstrip('./'))
+                        if member.size == len(sentinel) and layer.extractfile(member).read() == sentinel:
+                            raise AssertionError(f'Private build sentinel found in {image} at {member.name}')
+            missing = {f'{prefix}/{name}' for name in (*APP_FILES, 'lib/server.js', 'lib/browser/terminal.js')} - paths
+            if missing:
+                raise AssertionError(f'Expected application files missing from {image}: {sorted(missing)}')
+
+
+def main():
+    suffix = uuid4().hex
+    images = {f'gateway-portal-packaging-test:{suffix}': 'app', f'gateway-portal-context-test:{suffix}': 'context'}
+    image, context_image = images
+    sentinel = ('gateway-portal-packaging-sentinel-' + suffix).encode('ascii')
+    built = []
+    with tempfile.TemporaryDirectory() as work:
+        context = Path(work) / 'context'
+        archive = Path(work) / 'images.tar'
+        build_context(context, sentinel)
+        try:
+            subprocess.run(['docker', 'build', '--tag', image, context], check=True)
+            built.append(image)
+            # A second build copies the entire filtered context, independently of the application's COPY allowlist.
+            subprocess.run(['docker', 'build', '--file', '-', '--tag', context_image, context], check=True,
+                           input='FROM scratch\nCOPY . /context/\n', text=True)
+            built.append(context_image)
+            subprocess.run(['docker', 'image', 'save', '--output', archive, image, context_image], check=True)
+            verify_images(archive, images, sentinel)
+        finally:
+            if built:
+                subprocess.run(['docker', 'image', 'rm', *built], check=False)
+    print('Private build sentinels are absent from the Docker context and all portal image layers.')
+
+
+if __name__ == '__main__':
+    main()

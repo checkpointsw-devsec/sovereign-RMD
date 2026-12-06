@@ -1,6 +1,6 @@
 # Gateway Access – Deployment team guide
 
-This guide is for the team that deploys gateways and uses the portal to reach them. Portal installation and configuration are in [admin-guide.md](admin-guide.md).
+This guide is for the team that deploys gateways and uses the portal to reach them. Portal installation and configuration are in the [administrator guide](../admin/admin-guide.md).
 
 Gateway Access is a second, independent way into a gateway. The gateway keeps an outbound SSH tunnel to the company relay. Through the portal you can open the gateway's web UI or an SSH terminal, without inbound access to the site.
 
@@ -24,7 +24,7 @@ The **Gateways** page lists 50 gateways per page. Search by label, gateway ID, h
 
 | Button | What it does |
 | --- | --- |
-| **Open web UI** | Opens the gateway's web interface (for example the Gaia Portal) in a new tab at `https://<portal>:<port>`. Sign in with the gateway's own credentials. |
+| **Open web UI** | Opens the gateway's web interface (for example the Gaia Portal) in a new tab. In remote mode it uses the gateway's dedicated HTTPS hostname. Sign in with the gateway's own credentials. |
 | **Open SSH** | Opens a terminal in the browser. Enter the gateway's Linux username and password. The portal checks the gateway's SSH host key automatically. |
 | Label | For administrators: opens **Manage gateway** with status, label, HTTPS certificate and unregister. Hover to see the gateway ID. |
 
@@ -72,7 +72,7 @@ Check the following:
    sh ~/automatic-enroll.sh --once
    ```
 
-   The script creates the gateway's own SSH key and device credential, reads its identity (for example MAC `00:1C:7F:CB:F4:60` becomes `gw7FCBF460`), enrolls and opens the tunnel. Press Ctrl+C when you have checked step 3.
+   The script creates the gateway's own SSH key and device credential, reads its identity (for example MAC `00:1C:7F:CB:F4:60` gives a new gateway the ID `gw7fcbf460`), enrolls and opens the tunnel. Press Ctrl+C when you have checked step 3.
 3. In the portal, search for the gateway ID or host name. Check **Connector online**, then open the web UI and SSH.
 4. Keep the tunnel running permanently (see [section 5](#5-keep-the-tunnel-running)).
 5. Delete the bundle from the gateway once enrollment works:
@@ -81,7 +81,7 @@ Check the following:
    rm ~/automatic-enroll.sh
    ```
 
-Running the bundle again on an enrolled gateway is safe. It keeps the same ID, ports and key, and replaces a connector that is still running from an earlier run. If the gateway lost its saved key, it keeps its ID once the old tunnel has been down for 2 minutes.
+Rerunning a current bundle with the saved tunnel key and device credential keeps the same ID, ports and key, and replaces a connector still running from an earlier run. Keep both files in the tunnel account's home directory for recovery. [Re-enroll a gateway](#7-re-enroll-a-gateway)
 
 ### Individual bundle (one named gateway)
 
@@ -155,7 +155,9 @@ When you decommission the hardware, also stop and disable the service, then remo
 | --- | --- |
 | The gateway was rebooted or lost connectivity | Nothing. The tunnel reconnects by itself. |
 | The service was stopped | Start the service again, or rerun the bundle. |
-| The gateway was revoked and should come back | Ask the portal administrators. Either they give you a new individual bundle (**Prepare re-enrollment**), or, if global re-enrollment is allowed, you rerun a current global bundle on the gateway. The old credentials never work again. |
+| The gateway lost its tunnel key | If `~/.ssh/gateway-access-automatic.token` is still present and the identity and SSH host fingerprint are unchanged, stop the old connector and wait until the tunnel is down and at least two minutes have passed since its last lease. Rerun a current global bundle to keep the same ID and ports. |
+| The gateway lost its device credential | Ask a portal administrator for an individual replacement bundle. |
+| The gateway was revoked and should come back | Ask the portal administrators for a new individual bundle, or rerun a current global bundle when global re-enrollment is enabled and the gateway still has its saved device credential. |
 | The gateway was replaced with new hardware | Enroll the new device as a new gateway, and ask the administrators to unregister and remove the old one. |
 
 ## 8. Troubleshooting
@@ -164,9 +166,10 @@ When you decommission the hardware, also stop and disable the service, then remo
 | --- | --- |
 | `Gateway enrollment could not reach the portal` | No route to the enrollment URL, a firewall block, or a proxy in the way. Test with `curl -v https://<enrollment-url>`. |
 | `… (HTTP 401)` | Bundle expired, revoked or replaced. Ask for a current bundle. |
+| `… (HTTP 403)`, "recovery requires the existing device credential" | The portal could not verify the saved device credential. Ask a portal administrator for an individual replacement bundle. |
 | `… (HTTP 409)`, "identity settings changed" | The administrators changed the identity settings. Ask for a newly generated global bundle. |
 | `… (HTTP 409)`, "key is already bound" | The gateway's key belongs to another enrollment. Don't copy keys between gateways; contact the administrators. |
-| `… (HTTP 409)`, "still connected with its previous key" | The gateway lost its saved key while its old tunnel is still up. Stop the other connector (or wait for the tunnel to drop), wait 2 minutes, run the bundle again. |
+| `… (HTTP 409)`, "still connected with its previous key" | Stop the old connector and wait until the tunnel is down and at least two minutes have passed since its last lease. Rerun a current bundle with the saved device credential. |
 | `… (HTTP 410)` | The gateway was revoked. See [section 7](#7-re-enroll-a-gateway). |
 | `REMOTE HOST IDENTIFICATION HAS CHANGED` right after enrollment | The relay address in the portal points to the gateway itself (for example `127.0.0.1`). Ask the administrators to set a relay address the gateways can reach. |
 | `… (HTTP 502)` "Relay key installation failed" | Problem on the relay side. Report it to the portal administrators, then rerun. |
@@ -176,6 +179,7 @@ When you decommission the hardware, also stop and disable the service, then remo
 | Problem in the portal | What to check |
 | --- | --- |
 | **Open web UI** shows "Gateway HTTPS unavailable" | The connector is offline, or the gateway's HTTPS certificate changed. Ask an administrator to check **HTTPS certificate**. |
+| **Open web UI** is unavailable after an upgrade | Open a fresh link from the portal. Ask an administrator to check the gateway's HTTPS hostname assignment if the portal still reports it unavailable. |
 | SSH says "credentials, or host key rejected" | Wrong Linux username or password. If the gateway's SSH host key changed (for example after a reinstall), it must be enrolled again. |
 | SSH shows **Disconnected** right after **Connect** | You may already have 10 terminals open (the per-user limit); close some. Otherwise check that the gateway shows **Connector online**. |
 | The gateway is not in the list | Search by ID, host name or IP. Unregistered gateways stay listed as **Unregistered** until an administrator removes them. |

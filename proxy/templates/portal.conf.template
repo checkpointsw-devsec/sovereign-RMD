@@ -23,13 +23,16 @@ server {
     location / {
         proxy_pass http://127.0.0.1:${PORTAL_PORT};
         proxy_http_version 1.1;
-        # $http_host keeps the port: the portal picks the gateway from it (https://<portal host>:<browser port>).
+        # Keep the original authority so the portal can distinguish each gateway hostname.
         proxy_set_header Host $http_host;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Host "";
+        # Gateway listings can include up to 50 gateway hostnames in the Content-Security-Policy header.
+        proxy_buffer_size 16k;
+        proxy_buffers 8 16k;
         proxy_buffering off;
         proxy_request_buffering off;
         # Browser SSH terminals and gateway web UIs keep WebSockets open.

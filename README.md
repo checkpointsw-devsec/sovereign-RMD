@@ -36,17 +36,17 @@ The installer:
 3. in remote mode, enables the HTTPS proxy container (nginx on port 443) with a self-signed certificate in `certs/`;
 4. on the first run, sets up gateway enrollment: a private enrollment CA and listener certificate in `data/tls/`, the local SSH relay account `tunnel` with its sshd restrictions and tunnel-port firewall, and the enrollment settings in the portal;
 5. builds the image, or pulls a prebuilt one (`--image registry.example.com/gateway-access-portal@sha256:…`), and starts the containers with `docker compose`;
-6. in remote mode, redirects the gateway browser ports to the proxy (`gateway-browser-ports.service`).
+6. removes the old gateway browser-port redirect on an upgrade.
 
 Nothing secret ships with the project: keys, certificates, the database and the admin password are created on the target server. The installer needs `openssl`, `iptables` and, for the local relay, `openssh-server`.
 
-To build once and install everywhere from a registry, publish with `sudo python3 install-portal.py --publish-image registry.example.com/gateway-access-portal:<version>` and install the servers with the printed `--image` digest ([docs/admin-guide.md, section 8](docs/admin-guide.md#prebuilt-image-from-a-registry)).
+To build once and install everywhere from a registry, publish with `sudo python3 install-portal.py --publish-image registry.example.com/gateway-access-portal:<version>` and install the servers with the printed `--image` digest ([docs/admin/admin-guide.md, section 8](docs/admin/admin-guide.md#prebuilt-image-from-a-registry)).
 
-See [docs/admin-guide.md](docs/admin-guide.md) for the full procedure, the relay, enrollment and the reverse proxy.
+See [docs/admin/admin-guide.md](docs/admin/admin-guide.md) for the full procedure, the relay, enrollment and the reverse proxy.
 
 | File | Purpose |
 | --- | --- |
-| `Dockerfile` | Image: `node:24-bookworm-slim`, production dependencies, unprivileged UID 10001, health check |
+| `Dockerfile` | Image built from an explicit application file list with `node:24-bookworm-slim`, production dependencies, unprivileged UID 10001 and a health check |
 | `docker-compose.yml` | Containers: the portal (host networking, read-only root file system, all capabilities dropped, `no-new-privileges`, `./data` and `./config` mounts) and the optional `proxy` (nginx, `./proxy` and `./certs` mounts) |
 | `proxy/` | nginx configuration for the HTTPS proxy |
 | `portal.env.example` | Settings template; the installer writes `portal.env` |
@@ -69,6 +69,7 @@ Back up by stopping the container and copying `data/` (database, `-wal`, `-shm`,
 ### Upgrading from an earlier version
 
 - **Data from an older installation:** stop the old portal, copy its whole data folder into the project's `data/`, then run the installer. That includes the database with its `-wal`/`-shm` files and `enrollment.key`. Older Windows-based versions kept data in `%LOCALAPPDATA%\GatewayAccess\Portal`.
+- **Remote gateway web UIs** now use dedicated HTTPS hostnames. Configure DNS, certificate coverage and hostname settings before upgrading. [Remote access setup](docs/admin/admin-guide.md#6-remote-access-through-a-reverse-proxy)
 - **Legacy `gateways.json` registry:** copy it to `data/gateways.json` and add `GATEWAYS_FILE=/app/data/gateways.json` to `portal.env` for the first start. The portal imports it once in a single transaction, together with `gateways.json.addresses.json` if present. Remove the setting and the file afterwards. Invalid records, conflicting ports or malformed address data fail the whole import.
 - **Legacy enrollment JSON:** import it once with the container stopped:
 
@@ -97,10 +98,10 @@ Gateways are added by enrollment or the registration API and stored in SQLite. `
 
 | Field | Meaning |
 | --- | --- |
-| `id`, `name` | Unique lowercase ID and display name |
+| `id`, `name` | Unique ID and display name. New automatically assigned IDs are lowercase. Existing IDs keep their stored spelling. |
 | `webHost` | Host name or IPv4 address on the gateway's HTTPS certificate, also sent as the upstream `Host` header |
 | `webPort` | Gateway HTTPS port, such as 443 or 4434 |
-| `browserPort` | Per-gateway browser port: `https://<portal host>:<browserPort>` in remote mode, a loopback listener in local mode |
+| `browserPort` | Loopback listener port in local mode. Used as part of the gateway hostname when remote mode uses a wildcard suffix. |
 | `webTunnelPort`, `sshTunnelPort` | Unique relay loopback ports for the tunnel. All three ports must differ from each other and from the portal ports. |
 | `addressTokenHash` | Optional SHA-256 digest of a per-gateway token for private address reports |
 | `sshFingerprint` | The gateway SSH host key's SHA256 fingerprint |
@@ -112,7 +113,7 @@ The gateway generates its own Ed25519 tunnel key, reads its SSH host fingerprint
 
 ### Enrollment listener and relay
 
-The installer configures them on first run (TLS files in `data/tls/`, local relay `tunnel@<enrollment IP>`; see [docs/admin-guide.md, section 5](docs/admin-guide.md#5-configure-enrollment)). Change them later in **Enrollment → Settings**:
+The installer configures them on first run (TLS files in `data/tls/`, local relay `tunnel@<enrollment IP>`; see [docs/admin/admin-guide.md, section 5](docs/admin/admin-guide.md#5-configure-enrollment)). Change them later in **Enrollment → Settings**:
 
 - the listener IP and port;
 - the TLS certificate and key (`/app/data/tls/...` or `/app/config/...` paths);
@@ -123,7 +124,7 @@ The installer configures them on first run (TLS files in `data/tls/`, local rela
 Restart the container (`docker compose restart portal`) to start or reconfigure the listener.
 
 - **Certificate:** the listener certificate's subject alternative name must match the host or IP in the gateways' enrollment URL. For a private CA, set the CA path so bundles include it.
-- **Disabling:** set `GATEWAY_ENROLLMENT_DISABLED=true` to turn off the listener.
+- **Disabling:** set `GATEWAY_ENROLLMENT_DISABLED=true` to turn off the listener. Installer reruns preserve this setting and administrator-managed settings such as `GATEWAY_REGISTRATION_CA_FILE`.
 - **Tunnel account:** use a dedicated standard `tunnel` account on the relay with `GatewayPorts no` and `AllowStreamLocalForwarding no`.
 - **Portal sign-in to the relay:** use the portal's SSH key (recommended; see [Relay hardening](#relay-hardening)) or a password.
 - **Gateway keys:** each gateway key is restricted to that gateway's two loopback listeners and its report port. The Linux relay key installer uses `flock`, `base64` and `awk`. Enrollment uses SSH port 22. [OpenSSH key restrictions](https://man.openbsd.org/sshd.8#AUTHORIZED_KEYS_FILE_FORMAT)
@@ -134,15 +135,15 @@ Restart the container (`docker compose restart portal`) to start or reconfigure 
 1. In **Enrollment → Settings**:
    - Enable **Enable global reusable enrollment**.
    - Select the identity source and the interface name (default `Mgmt`; names such as `eth1` also work).
-   - To let the same bundle restore revoked gateways, also enable **Allow global re-enrollment of revoked gateways**. It is off by default.
+   - To let gateways with their saved device credential use the bundle after revocation, enable **Allow global re-enrollment of revoked gateways**. It is off by default.
 
    | Identity source | Example value | Gateway ID and initial display name |
    | --- | --- | --- |
-   | MAC address of selected interface (default) | `00:1C:7F:CB:F4:60` | `gw7FCBF460` |
+   | MAC address of selected interface (default) | `00:1C:7F:CB:F4:60` | `gw7fcbf460` |
    | IPv4 address of selected interface | `192.168.10.82` | `gw192-168-10-82` |
    | Public IPv4 address | `8.8.8.8` | `gw8-8-8-8` |
 
-2. Set the default gateway HTTPS host and port and the automatic port range. Each gateway reserves three ports (browser, HTTPS tunnel, SSH tunnel); the installer default `20000`–`32000` supports 4,000 gateways. Keep the range outside the ephemeral port range (`/proc/sys/net/ipv4/ip_local_port_range`) and free of other services; in remote mode it is also opened to staff networks for the gateway web UIs. Registration capacity is not proof of simultaneous tunnel capacity.
+2. Set the default gateway HTTPS host and port and the automatic port range. Each gateway reserves three ports (browser, HTTPS tunnel, SSH tunnel). The installer default `20000`–`32000` supports 4,000 registrations. Keep the range outside the ephemeral port range (`/proc/sys/net/ipv4/ip_local_port_range`) and free of other services.
 3. In **Enrollment → Global bundle**:
    - Generate a fresh secret, enter the reachable enrollment HTTPS URL and choose the validity (1–90 days).
    - Save. The bundle is written to `data/enrollments/`.
@@ -157,7 +158,7 @@ Restart the container (`docker compose restart portal`) to start or reconfigure 
 - **Credentials:** each gateway generates a separate random device credential, and only its digest is stored. One device's credential cannot lease or unregister another. The global credential cannot be used for device operations.
 - **Load:** when many gateways enroll together, the connector retries temporary HTTP 503 responses with bounded delays.
 
-**Security:** anyone holding a current global bundle can enroll new gateways until the bundle expires or is revoked (**Revoke reusable bundle now**). With global re-enrollment enabled, they can also restore revoked gateways. Revoking a bundle does not disconnect enrolled gateways.
+Anyone holding a current global bundle can enroll new gateways until the bundle expires or an administrator clicks **Revoke reusable bundle now**. Existing gateways require their own credential for recovery. Enrolled gateways keep working after the bundle is revoked.
 
 The reusable installer stores its files in `~/.gateway-access/automatic` and keeps the assigned ID, private key and device token under `~/.ssh/gateway-access-automatic*`. Keep them private and persistent, and never copy them to another gateway. Re-running the bundle on an active gateway reuses its ID and credential. Regenerate and redistribute the global bundle after upgrading the portal (bundles embed the connector scripts), when rotating the secret, or when changing the identity source.
 
@@ -187,7 +188,11 @@ sh ~/lab-enroll.sh             # keeps reconnecting
 
 The bundle installs the scripts, the profile, the token and any CA under `~/.gateway-access/<id>`, generates the gateway key under `~/.ssh`, enrolls and starts the tunnel.
 
-**Running the bundle again is safe.** It reuses the saved key and device credential and returns the same gateway ID. If a connector from an earlier run is still running, the new run stops it and takes over (lock file `~/.gateway-access/<id>/enrollment.profile.pid`). If the gateway lost its saved key, a global bundle re-enrolls it under its existing ID and ports, without creating a suffixed duplicate. This needs the same interface identity (for example the `Mgmt` MAC address) and the same SSH host key as the registration, and the old registration must be offline: tunnel down and no lease for 2 minutes. The portal then removes the old relay key, installs the new one, and records `gateway_rekeyed` in the audit log, which is also sent as an alert. While the old registration is still online, the request is refused with HTTP 409 rather than creating a second gateway. The gateway needs `ssh`, `ssh-keygen`, `base64` and `curl` (or Gaia's `curl_cli`). To keep it running, start `~/.gateway-access/<id>/gateway-enrollment.sh enroll --once ~/.gateway-access/<id>/enrollment.profile` from a supervisor such as systemd ([docs/deployment-guide.md](docs/deployment-guide.md#5-keep-the-tunnel-running)). The connector checks its lease about every 15 seconds and pauses the tunnel after three failed checks.
+Rerunning the bundle with the saved tunnel key and device credential keeps the gateway ID and ports. The new run stops a connector from an earlier run using the lock file `~/.gateway-access/<id>/enrollment.profile.pid`.
+
+A current global bundle can replace a lost tunnel key when the gateway still has `~/.ssh/gateway-access-automatic.token` and its identity and SSH host fingerprint still match the registration. Stop the old connector and wait until the tunnel is down and at least two minutes have passed since its last lease. The portal keeps the ID and ports, replaces the relay key, and records `gateway_rekeyed` for the audit log and alerts. If the device credential was also lost, ask an administrator for an individual replacement bundle.
+
+The gateway needs `ssh`, `ssh-keygen`, `base64` and `curl` (or Gaia's `curl_cli`). Run `~/.gateway-access/<id>/gateway-enrollment.sh enroll --once ~/.gateway-access/<id>/enrollment.profile` under a supervisor such as systemd. The connector checks its lease about every 15 seconds and pauses the tunnel after three failed checks. [Keep the tunnel running](docs/deployment/deployment-guide.md#5-keep-the-tunnel-running)
 
 Other provisioning clients can call the HTTPS endpoint directly, with the gateway's secret as bearer token:
 
@@ -209,13 +214,13 @@ Unregistering:
 - removes the tunnel key from the relay;
 - stops the connector at its next lease check.
 
-If relay key removal fails, retry from **Manage gateway** after fixing relay access. The gateway ID and ports stay reserved, and a revoked credential never works again.
+If relay key removal fails, retry from **Manage gateway** after fixing relay access. The gateway ID and ports stay reserved. The revoked connector cannot renew its lease.
 
 To free them, **Remove** the unregistered gateway (on **Manage gateway** or in **Enrollment → Individual tokens**). This permanently deletes the record, its reserved ports, its enrollment profile and token, and its automatic device binding. It is possible only after the relay key was removed.
 
 To re-enroll:
 
-- **Global:** with **Allow global re-enrollment** on, rerun a current global bundle on the gateway. The ID and ports are kept, even if the gateway lost its saved key.
+- **Global:** with **Allow global re-enrollment** on, rerun a current global bundle on the gateway that retains its saved device credential. The ID and ports are kept, even if the gateway lost its tunnel key.
 - **Individual:** after unregistering, the dashboard links to **Prepare re-enrollment**. Enter a fresh secret, then transfer and run the new bundle.
 
 Every unregister, re-enrollment and token change is recorded in **Audit log**.
@@ -246,34 +251,20 @@ The connector reports its host name at enrollment and updates its public address
 
 **Remote mode** (recommended) serves remote staff through an HTTPS reverse proxy on the same host. Set `PORTAL_PUBLIC_ORIGIN` in `portal.env`, for example `https://portal.example.com`, or an IP address such as `https://192.168.10.5`.
 
-Each gateway web UI opens on the portal host with the gateway's own **browser port**, for example `https://portal.example.com:20006`. No DNS records are needed for gateways; the browser certificate only has to cover the portal host name or IP address, which is valid on every port. The browser ports come from the automatic enrollment port range. The installer redirects that range on the server's addresses to the proxy on port 443 (`gateway-browser-ports.service`), and the proxy forwards `Host` with the port, from which the portal picks the gateway.
+Each gateway web UI opens on its own HTTPS hostname at the portal's public HTTPS port. Use `GATEWAY_PUBLIC_HOSTS_FILE` to assign hostnames with distinct registrable domains, or `GATEWAY_PUBLIC_DOMAIN` for a wildcard suffix recognized by supported browsers. Configure DNS and TLS for the assigned names. Remote gateway web access requires this configuration. The portal and browser SSH are available while gateway web hostnames are being configured. [Remote access setup](docs/admin/admin-guide.md#6-remote-access-through-a-reverse-proxy)
 
-- **Separate origins:** a different port is a different browser origin, so a gateway page cannot script the portal or another gateway.
-- **Cookies:** browsers share cookies across ports. The portal therefore never forwards portal cookies to a gateway and drops portal-named cookies a gateway tries to set. Each gateway's own cookies get a per-gateway prefix (`gw<browser port>_`), and a gateway receives only its own cookies. Residual risk: script in a compromised gateway web UI could read other gateways' cookies that are not `HttpOnly`, and could set cookies for the portal host.
-- **Headers:** responses carry `Strict-Transport-Security`, and forms may only submit to the portal host.
-- **Gateway web proxies** are created on demand. No per-gateway listener is opened.
+Browser cookie isolation follows the gateway hostnames. The proxy makes upstream cookies host-only and preserves their names so gateway JavaScript can read and write its own cookies. The administrative hostname has its own cookies. The portal creates gateway web proxies on demand on its existing listener.
 
 The proxy must:
 
-- preserve `Host` **including the port** (nginx: `$http_host`, not `$host`);
+- preserve the full `Host` header including any explicit port (nginx uses `$http_host`);
 - support WebSockets;
 - **overwrite** `X-Forwarded-Proto` with `https`;
 - append the client address to `X-Forwarded-For`, which the portal uses for per-source throttling and the audit log.
 
 The portal trusts these headers only because it listens on `127.0.0.1`. Never expose port 8080. The proxy must not log `Authorization` headers, cookies or query strings, because one-time launch tickets travel in URLs.
 
-The Docker installation includes such a proxy: in remote mode `install-portal.py` starts the `proxy` container (nginx on port 443, configuration in `proxy/`). It uses `certs/portal.crt` and `certs/portal.key`, and creates a self-signed pair if they are missing. Replace both files with your own certificate and run `docker compose restart proxy`. See [docs/admin-guide.md, section 6](docs/admin-guide.md#6-remote-access-through-a-reverse-proxy). For your own proxy instead, it must also accept the browser ports. Caddy example:
-
-```caddyfile
-portal.example.com {
-    tls /etc/caddy/portal-cert.pem /etc/caddy/portal-key.pem
-    reverse_proxy 127.0.0.1:8080 {
-        header_up X-Forwarded-Proto https
-    }
-}
-```
-
-Caddy forwards the client's `Host` header unchanged, including the browser port. The browser ports reach it through the same firewall redirect to port 443 (`gateway-browser-ports.service`, set up by the installer in remote mode).
+In remote mode, `install-portal.py` starts the included `proxy` container (nginx on port 443, configured in `proxy/`). Its `certs/portal.crt` and `certs/portal.key` must cover the portal and gateway hostnames. Restart the proxy with `docker compose restart proxy` after replacing the certificate and key. [Certificate and proxy setup](docs/admin/admin-guide.md#6-remote-access-through-a-reverse-proxy)
 
 In remote mode the portal refuses `/api/*` on its proxied listener. Set `GATEWAY_API_PORT` (for example `8081`) to serve the provisioning API on `127.0.0.1` only.
 
@@ -425,7 +416,7 @@ Users turn on time-based one-time codes on the **Account** page; Microsoft Authe
 - **Generic errors:** sign-in failures show one generic message.
 - **Throttling:** sign-in is throttled after 10 failures per user and 30 per source address within 5 minutes. The limits are held in memory and reset on restart.
 - **Timeouts:** sessions end after 15 minutes idle (`PORTAL_IDLE_TIMEOUT_MINUTES`, 1–15) and after 8 hours (`PORTAL_SESSION_HOURS`, up to 12). Work in a gateway web UI or terminal counts as activity.
-- **Managing sessions:** users can sign out their other sessions. Administrators can sign a user out everywhere.
+- **Managing sessions:** users can sign out their other sessions. Administrators can sign a user out everywhere. Password changes, resets and account-wide or other-session sign-out also cancel pending two-step sign-ins.
 
 ### Enrollment, re-enrollment and revocation
 
@@ -434,10 +425,10 @@ Users turn on time-based one-time codes on the **Account** page; Microsoft Authe
 | Roll out many gateways | **Global bundle** with a validity of 1–90 days. Each gateway creates its own key and device credential. Delete or revoke the bundle when done. |
 | Enroll one gateway | **Gateway profiles**, then **Individual tokens**. Download, transfer, delete from the server. |
 | Revoke a gateway | **Manage gateway** (click the label) → **Unregister…**, the gateway's `unregister` command, or `DELETE /api/gateways/{id}` |
-| Re-enroll a revoked gateway | **Prepare re-enrollment** with a fresh secret, or a current global bundle if global re-enrollment is allowed |
+| Re-enroll a revoked gateway | **Prepare re-enrollment** with a fresh secret, or use a current global bundle with the saved device credential when global re-enrollment is allowed |
 | Remove an unregistered gateway | **Manage gateway → Remove…** or **Enrollment → Individual tokens → Remove** (also deletes its profile and frees its ports) |
 | Old registrations after re-enrollment | **Clean up N older** in the gateway list |
-| A gateway lost its saved key | Run a current global bundle again once the old registration is offline. Same ID and ports; the old relay key is removed (`gateway_rekeyed`). |
+| A gateway lost its saved key | Rerun a current global bundle after the old registration is offline if the gateway still has its saved device credential. Otherwise, ask an administrator for an individual replacement bundle. |
 | A bundle leaked | Global: **Revoke reusable bundle now**. Individual: **Replace token**. Check **Audit log**. |
 
 ### Relay hardening
@@ -448,6 +439,8 @@ Users turn on time-based one-time codes on the **Account** page; Microsoft Authe
   3. Turn off password authentication for that account (`Match User tunnel` + `PasswordAuthentication no`).
 
   The stored relay password is discarded.
+
+  A malformed stored key requires an explicit repair and a replacement key entry on the relay. [Repair a malformed portal relay key](docs/admin/admin-guide.md#repair-a-malformed-portal-relay-key)
 - **Tunnel ports are reachable by local processes on the relay host.** Use a host dedicated to Gateway Access. Allow new loopback connections to the tunnel port range only from the tunnel account and the portal container (UID 10001):
 
   ```sh
@@ -468,7 +461,9 @@ The container runs as UID 10001 with a read-only root file system, a small `/tmp
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PORTAL_PORT` | `8080` | Portal listener on the host's `127.0.0.1` |
-| `PORTAL_PUBLIC_ORIGIN` | unset | Remote mode behind the HTTPS reverse proxy; gateway web UIs open at `<origin>:<browser port>` |
+| `PORTAL_PUBLIC_ORIGIN` | unset | Administrative origin in remote mode behind the HTTPS reverse proxy |
+| `GATEWAY_PUBLIC_HOSTS_FILE` | unset | Path inside the container to a JSON map of gateway IDs to dedicated public hostnames |
+| `GATEWAY_PUBLIC_DOMAIN` | unset | Public Suffix List suffix for generating gateway hostnames, used as an alternative to the hostname map |
 | `GATEWAY_API_PORT` | unset | Loopback-only provisioning API (required for the API in remote mode) |
 | `PORTAL_IDLE_TIMEOUT_MINUTES` | `15` | Sign-out after inactivity (1–15) |
 | `PORTAL_SESSION_HOURS` | `8` | Maximum session length (1–12) |
@@ -477,15 +472,32 @@ The container runs as UID 10001 with a read-only root file system, a small `/tmp
 | `GATEWAY_ADDRESS_PORT` | unset | Loopback listener for private address reports |
 | `GATEWAY_LOOPBACK_ISOLATION` | `true` | Per-gateway loopback address in local mode |
 | `GATEWAY_ENROLLMENT_DISABLED` | unset | `true` turns off the enrollment listener |
+| `GATEWAY_REGISTRATION_CA_FILE` | unset | CA bundle for gateways registered through the provisioning API |
 | `GATEWAY_REGISTRATION_TOKEN` | unset | Deprecated full-power provisioning token |
 
 Only non-secret settings belong in `portal.env`. `.env` holds the Compose selections the installer writes: `COMPOSE_PROFILES=proxy` in remote mode and `PORTAL_IMAGE` for a prebuilt image.
 
 ### Development
 
+Use Node.js 24 to match the Docker runtime.
+
 ```sh
 npm ci
 npm test
+```
+
+Run the remote cookie isolation regression in Chromium after installing the browser:
+
+```sh
+npx playwright install --with-deps chromium
+GATEWAY_BROWSER_TESTS=true node --test test/gateway-cookie-browser.test.js
+```
+
+Run installer and image packaging regressions on Linux:
+
+```sh
+python3 -m unittest discover -s test -p 'installer_test.py'
+python3 test/check-container-image.py
 ```
 
 On a non-Linux development machine the test suite sets `GATEWAY_DEVELOPMENT_PLATFORM=true` itself. The gateway-script tests also need `curl`, `ssh-keygen` and a POSIX shell. Without a local Node.js, run the suite in the base image:

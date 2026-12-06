@@ -1,5 +1,5 @@
 # Gateway Access portal container image (Linux).
-# Build and run it with docker compose (see docker-compose.yml and docs/admin-guide.md).
+# Build and run it with docker compose (see docker-compose.yml and docs/admin/admin-guide.md).
 # For production, pin the base image by digest, for example node:24-bookworm-slim@sha256:<digest>.
 FROM node:24-bookworm-slim
 
@@ -15,8 +15,11 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 
-# Program files only; .dockerignore keeps data, keys, bundles, tests and local files out of the image.
-COPY --chown=root:root . .
+# Keep runtime data and host configuration out of every image layer.
+COPY --chown=root:root server.js Configure-Enrollment.js Generate-GatewayBootstrap.js Import-Enrollment.js portal.css ./
+COPY --chown=root:root connector.sh gateway-enrollment.sh gateway-bootstrap.sh.in ./
+COPY --chown=root:root lib/*.js ./lib/
+COPY --chown=root:root lib/browser/*.js ./lib/browser/
 RUN mkdir -p /app/data /app/config && chown gwportal:gwportal /app/data && chmod 700 /app/data
 
 USER 10001:10001

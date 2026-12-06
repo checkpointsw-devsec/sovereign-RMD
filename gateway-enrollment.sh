@@ -67,6 +67,11 @@ prepare() {
 
     mkdir -p -- "$ssh_dir"
     if [ ! -e "$identity" ] && [ ! -L "$identity" ]; then
+        # With a retained automatic credential, a lost private key can be replaced.
+        if [ -n "${profile_identity_mode:-}" ] && [ -f "${device_secret_file:-}" ] &&
+            [ ! -L "$device_secret_file" ] && [ -f "$identity.pub" ] && [ ! -L "$identity.pub" ]; then
+            rm -f -- "$identity.pub"
+        fi
         [ ! -e "$identity.pub" ] && [ ! -L "$identity.pub" ] || fail 'A public enrollment key exists without its private key.'
         create_identity
     fi
@@ -248,7 +253,8 @@ load_profile() {
             [ -f "$assigned_file" ] && [ ! -L "$assigned_file" ] || fail 'Invalid saved automatic gateway identity.'
             IFS= read -r profile_id < "$assigned_file"
             key_paths "$profile_id"
-            [ -f "$device_secret_file" ] && [ ! -L "$device_secret_file" ] || fail 'The gateway device credential is missing.'
+            [ -f "$device_secret_file" ] && [ ! -L "$device_secret_file" ] ||
+                fail 'The gateway device credential is missing. Ask an administrator for an individual replacement bundle.'
             profile_secret=$(cat -- "$device_secret_file")
             case "$profile_secret" in ''|*[!A-Fa-f0-9]*) fail 'Invalid gateway device credential.' ;; esac
             [ "${#profile_secret}" -eq 64 ] || fail 'Invalid gateway device credential.'
@@ -567,8 +573,13 @@ enroll_gateway() {
 
 reenroll_global() {
     printf '%s\n' 'Requesting gateway re-enrollment with the global enrollment credential.'
+    assigned_identity=$identity
     profile_id=$automatic_profile_id
     key_paths "$profile_id"
+    if [ ! -e "$identity" ] && [ ! -L "$identity" ] &&
+        [ -f "$assigned_identity" ] && [ ! -L "$assigned_identity" ]; then
+        ln -- "$assigned_identity" "$identity" || fail 'Could not restore the saved automatic gateway key.'
+    fi
     invite_file="$identity.invite"
     profile_secret=$global_secret
     profile_identity_mode=$global_identity_mode
@@ -702,7 +713,12 @@ run_enrolled() (
     gateway_hostname=$(reported_hostname)
     gateway_https=$(https_identity_fields)
     allow_global_reenrollment=true
-    enroll_gateway
+    if [ -n "$global_identity_mode" ] && [ -z "$profile_identity_mode" ] &&
+        [ ! -e "$identity" ] && [ ! -L "$identity" ]; then
+        reenroll_global
+    else
+        enroll_gateway
+    fi
 
     while :; do
         load_invite "$invite_file"

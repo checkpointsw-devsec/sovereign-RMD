@@ -105,7 +105,7 @@ test('automatic identities validate their source and match the requested MAC and
     const store = database(t);
     const settings = automaticSettings(store.db);
     const input = device('identity');
-    assert.equal(automaticIdentity(settings, input), 'gw7FCBF460');
+    assert.equal(automaticIdentity(settings, input), 'gw7fcbf460');
     assert.equal(automaticIdentity({ ...settings, identity_mode: 'interface-ipv4' },
         { ...input, identityMode: 'interface-ipv4', identityValue: '192.168.10.82' }), 'gw192-168-10-82');
     assert.equal(automaticIdentity({ ...settings, identity_mode: 'public-ipv4' },
@@ -123,11 +123,11 @@ test('automatic registration persists unique IDs, separate device credentials an
     const first = device('first');
     const second = device('second');
     const profile = reserveAutomaticGateway(store.db, first, [18444, 20000, 20001]);
-    assert.equal(profile.id, 'gw7FCBF460');
+    assert.equal(profile.id, 'gw7fcbf460');
     assert.equal(profile.name, profile.id);
     assert.equal(profile.browser_port, 20002);
     const collision = reserveAutomaticGateway(store.db, second, [18444, 20000, 20001]);
-    assert.match(collision.id, /^gw7FCBF460-[a-f0-9]{8}$/);
+    assert.match(collision.id, /^gw7fcbf460-[a-f0-9]{8}$/);
     assert.equal(new Set([profile, collision].flatMap(row => [row.browser_port, row.web_tunnel_port, row.ssh_tunnel_port])).size, 6);
     assert.notEqual(profile.token_hash, collision.token_hash);
     assert.deepEqual(reserveAutomaticGateway(store.db, { ...first, identityValue: '00:1C:7F:CB:F4:61' }, [18444]), profile);
@@ -146,7 +146,7 @@ test('automatic registration persists unique IDs, separate device credentials an
     assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM enrollment_profiles').get().count, 2);
 });
 
-test('a device that lost its saved key keeps its ID once the old registration is offline', t => {
+test('a device that lost its key must prove its identity and wait for the old registration to go offline', t => {
     const store = database(t);
     const original = device('lost-key');
     const profile = reserveAutomaticGateway(store.db, original, [18444]);
@@ -156,13 +156,20 @@ test('a device that lost its saved key keeps its ID once the old registration is
         sshFingerprint: original.sshFingerprint, tunnelPublicKey: original.tunnelPublicKey
     });
     // New tunnel key and device credential, same interface identity and SSH host key.
-    const recreated = { ...original, tunnelPublicKey: generatePublicKey(), deviceSecret: hash('lost-key-new') };
+    const newKey = generatePublicKey();
+    const recreated = { ...original, tunnelPublicKey: newKey, deviceSecret: hash('lost-key-new') };
+    const authenticated = { ...recreated, previousDeviceSecret: original.deviceSecret };
     const profiles = () => store.db.prepare('SELECT COUNT(*) AS count FROM enrollment_profiles').get().count;
-    assert.throws(() => reserveAutomaticGateway(store.db, recreated, [18444], { canReplace: () => false }), { status: 409 });
-    assert.throws(() => reserveAutomaticGateway(store.db, recreated, [18444]), { status: 409 });
+    assert.throws(() => reserveAutomaticGateway(store.db, recreated, [18444], { canReplace: () => true }), { status: 403 });
+    assert.throws(() => reserveAutomaticGateway(store.db, { ...recreated, previousDeviceSecret: hash('wrong') },
+        [18444], { canReplace: () => true }), { status: 403 });
+    assert.equal(store.db.prepare('SELECT token_hash FROM enrollment_profiles WHERE id = ?').get(profile.id).token_hash,
+        profile.token_hash);
+    assert.throws(() => reserveAutomaticGateway(store.db, authenticated, [18444], { canReplace: () => false }), { status: 409 });
+    assert.throws(() => reserveAutomaticGateway(store.db, authenticated, [18444]), { status: 409 });
     assert.equal(profiles(), 1);
     const checked = [];
-    const replaced = reserveAutomaticGateway(store.db, recreated, [18444], { canReplace: id => checked.push(id) > 0 });
+    const replaced = reserveAutomaticGateway(store.db, authenticated, [18444], { canReplace: id => checked.push(id) > 0 });
     assert.deepEqual(checked, [profile.id]);
     assert.equal(replaced.id, profile.id);
     assert.equal(replaced.browser_port, profile.browser_port);
@@ -175,7 +182,7 @@ test('a device that lost its saved key keeps its ID once the old registration is
     assert.throws(() => reserveAutomaticGateway(store.db, original, [18444], { canReplace: () => true }), { status: 409 });
     // A different device with the same MAC address (other SSH host key) still gets its own suffixed ID.
     const clone = reserveAutomaticGateway(store.db, device('other-box'), [18444], { canReplace: () => true });
-    assert.match(clone.id, /^gw7FCBF460-[a-f0-9]{8}$/);
+    assert.match(clone.id, /^gw7fcbf460-[a-f0-9]{8}$/);
 });
 
 test('exhausted automatic port ranges roll back without leaking identities or profiles', t => {
@@ -213,7 +220,9 @@ test('global re-enrollment requires explicit policy and never activates a revoke
     });
     assert.throws(() => reserveAutomaticGateway(store.db, input, [18444]), { status: 410 });
     saveAutomaticSettings(store.db, { ...automaticOptions, allowReenrollment: true });
-    const renewed = reserveAutomaticGateway(store.db, { ...input, deviceSecret: hash('renewed-device') }, [18444]);
+    const newCredential = { ...input, deviceSecret: hash('renewed-device') };
+    assert.throws(() => reserveAutomaticGateway(store.db, newCredential, [18444]), { status: 409 });
+    const renewed = reserveAutomaticGateway(store.db, { ...newCredential, previousDeviceSecret: input.deviceSecret }, [18444]);
     assert.equal(renewed.id, profile.id);
     assert.equal(renewed.browser_port, profile.browser_port);
     assert.equal(renewed.token_hash, hash(hash('renewed-device')));
@@ -284,10 +293,10 @@ test('HTTPS reusable enrollment isolates devices, and generated bundles retain i
                 assert.equal(hash(input.deviceSecret), retry.credential);
                 retry = undefined;
             }
-            const profile = reserveAutomaticGateway(store.db, input, [port, 8080]);
+            const profile = reserveAutomaticGateway(store.db, input, [port, 8080], { canReplace: () => true });
             config.profiles.set(profile.id, { settings: profileSettings(profile), tokenHash: Buffer.from(profile.token_hash, 'hex') });
             const existing = registry.get(profile.id);
-            if (existing) registry.replace({ ...existing, revoked: false });
+            if (existing) registry.replace({ ...existing, tunnelPublicKey: input.tunnelPublicKey, revoked: false });
             else registry.add({
                 id: profile.id, name: profile.name, webHost: profile.web_host, webPort: profile.web_port,
                 browserPort: profile.browser_port, webTunnelPort: profile.web_tunnel_port, sshTunnelPort: profile.ssh_tunnel_port,
@@ -383,7 +392,7 @@ test('HTTPS reusable enrollment isolates devices, and generated bundles retain i
         assert.equal(retry, undefined);
         const readAssigned = () => fs.readFileSync(path.join(directory, '.ssh', 'gateway-access-automatic.assigned'), 'utf8').trim();
         const assigned = readAssigned();
-        assert.match(assigned, /^gw7FCBF460-[a-f0-9]{8}$/);
+        assert.match(assigned, /^gw7fcbf460-[a-f0-9]{8}$/);
         const count = store.db.prepare('SELECT COUNT(*) AS count FROM enrollment_profiles').get().count;
         const rotated = hash('rotated');
         store.db.prepare('UPDATE automatic_enrollment SET token_hash = ? WHERE id = 1').run(hash(rotated));
@@ -401,9 +410,21 @@ test('HTTPS reusable enrollment isolates devices, and generated bundles retain i
         await run();
         assert.equal(registry.get(assigned).revoked, false);
         assert.equal(readAssigned(), assigned);
+        const oldTunnelKey = registry.get(assigned).tunnelPublicKey;
+        const assignedKeyPath = path.join(directory, '.ssh', 'gateway-access-' + assigned);
+        const automaticKeyPath = path.join(directory, '.ssh', 'gateway-access-automatic');
+        fs.unlinkSync(assignedKeyPath);
+        fs.unlinkSync(automaticKeyPath);
+        await run();
+        assert.notEqual(registry.get(assigned).tunnelPublicKey, oldTunnelKey);
+        assert.equal(fs.readFileSync(assignedKeyPath, 'utf8'), fs.readFileSync(automaticKeyPath, 'utf8'));
+        assert.equal(fs.readFileSync(automaticKeyPath + '.token', 'utf8'), deviceSecret);
         assert.equal((await post('/unregister', deviceSecret, { id: assigned })).status, 204);
-        fs.unlinkSync(path.join(directory, '.ssh', 'gateway-access-' + assigned + '.invite'));
+        fs.unlinkSync(assignedKeyPath + '.invite');
         store.db.prepare('UPDATE enrollment_profiles SET token_hash = ? WHERE id = ?').run(hash('individual-replacement'), assigned);
+        await assert.rejects(run(), /already bound to another device credential/);
+        assert.equal(registry.get(assigned).revoked, true);
+        store.db.prepare('UPDATE enrollment_profiles SET token_hash = ? WHERE id = ?').run(hash(deviceSecret), assigned);
         await run();
         assert.equal(registry.get(assigned).revoked, false);
         assert.equal(readAssigned(), assigned);

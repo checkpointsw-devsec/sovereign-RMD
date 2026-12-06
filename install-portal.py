@@ -9,14 +9,13 @@ Run it as root from the project folder on the portal server:
     sudo python3 install-portal.py --image registry.example.com/gateway-access-portal@sha256:...   # prebuilt image
     sudo python3 install-portal.py --publish-image registry.example.com/gateway-access-portal:1.5.0  # build once, push
 
-What it does (see docs/admin-guide.md, section 2):
+What it does (see docs/admin/admin-guide.md, section 2):
   1. checks Docker and the Compose plugin,
   2. writes the non-secret settings to portal.env,
   3. prepares the private data folder (owned by the container account, 0700/0600) and the read-only
      config folder for certificates and the relay host key,
-  4. remote mode: enables the HTTPS reverse proxy container (nginx, port 443), creates a self-signed
-     certificate in ./certs when none exists (replace it with your own later), and redirects the gateway
-     browser ports to it, so each gateway web UI opens at https://<portal host>:<browser port>,
+  4. remote mode: enables the HTTPS reverse proxy container (nginx, port 443) and creates a self-signed
+     certificate in ./certs when none exists. Gateway web UIs use separate hostnames on the proxy.
   5. gateway enrollment (until it is configured, or with --reconfigure-enrollment): creates the enrollment
      TLS CA, certificate and key in ./data/tls, sets up the local SSH relay account "tunnel" and the
      loopback firewall for the tunnel ports, and stores the enrollment settings in the portal,
@@ -28,6 +27,7 @@ tokens or keys. Uses only the Python 3.9+ standard library.
 """
 
 import argparse
+from contextlib import closing
 import fcntl
 import ipaddress
 import json
@@ -39,10 +39,13 @@ import platform
 import re
 import shutil
 import socket
+import sqlite3
+import ssl
 import subprocess
 import sys
 import time
 from pathlib import Path
+from stat import S_IMODE
 from urllib.parse import urlsplit
 
 PROJECT = Path(__file__).resolve().parent
@@ -68,6 +71,7 @@ ENROLL_CA_CERT = TLS_DIR / 'enrollment-ca.crt'
 ENROLL_CA_KEY = TLS_DIR / 'enrollment-ca.key'  # Kept root-only; the portal never reads it.
 ENROLL_CERT = TLS_DIR / 'enrollment.crt'
 ENROLL_KEY = TLS_DIR / 'enrollment.key'
+ENROLL_CA_NAME = 'Gateway Access enrollment CA'
 RELAY_HOST_KEY = CONFIG / 'relay-host-key.pub'
 SSH_HOST_KEY = Path('/etc/ssh/ssh_host_ed25519_key.pub')
 SSHD_DROPIN = Path('/etc/ssh/sshd_config.d/gateway-tunnel.conf')
@@ -78,8 +82,11 @@ FIREWALL_UNIT = Path('/etc/systemd/system/gateway-tunnel-firewall.service')
 FIREWALL_CHAIN = 'GATEWAY-TUNNELS'
 BROWSER_SCRIPT = Path('/usr/local/sbin/gateway-browser-ports')
 BROWSER_UNIT = Path('/etc/systemd/system/gateway-browser-ports.service')
-BROWSER_CHAIN = 'GATEWAY-BROWSER'
 LABEL = re.compile(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$')
+ENV_ASSIGNMENT = re.compile(r'^\s*([A-Z_][A-Z0-9_]*)(?:\s*[:=]\s*(.*))?\s*$')
+ENV_HEADER = ('# Gateway Access portal settings, written by install-portal.py. Apply changes with: docker compose up -d\n'
+              '# Only non-secret settings belong here. See docs/admin/admin-guide.md, section 9.\n')
+INSTALLER_REMOVABLE_SETTINGS = {'PORTAL_PUBLIC_ORIGIN', 'GATEWAY_API_PORT'}
 
 
 class InstallError(Exception):
@@ -120,6 +127,13 @@ def https_origin(value):
             parts.path not in ('', '/') or parts.query or parts.fragment or not valid_hostname(parts.hostname.lower()):
         raise argparse.ArgumentTypeError('use an HTTPS origin such as https://portal.example.com')
     return 'https://' + parts.netloc.lower()
+
+
+def gateway_public_domain(value):
+    value = value.strip().lower()
+    if value and (len(value) > 211 or not valid_hostname(value)):
+        raise argparse.ArgumentTypeError('use a public suffix for the gateway DNS names, without the wildcard')
+    return value
 
 
 def image_value(value):
@@ -240,6 +254,32 @@ def container_path(path):
     return '/app/' + path.relative_to(PROJECT).as_posix()
 
 
+def enrollment_host_path(filename):
+    path = Path(filename)
+    for mount in (DATA, CONFIG):
+        root = Path(container_path(mount))
+        if path.is_relative_to(root) and '..' not in path.relative_to(root).parts:
+            return mount / path.relative_to(root)
+    raise InstallError('Cannot verify enrollment TLS file ' + filename + ' from the installer. '
+                       'Update the listener certificate and IP under Enrollment → Settings in the portal.')
+
+
+def current_enrollment_tls(previous):
+    """Read the TLS references when reconfiguring an existing installation, including older portal images."""
+    data_directory = enrollment_host_path(previous.get('GATEWAY_DATA_DIR') or '/app/data')
+    database = (data_directory / 'portal.sqlite3').as_uri() + '?mode=ro'
+    try:
+        with closing(sqlite3.connect(database, uri=True)) as connection:
+            row = connection.execute('SELECT tls_cert_file, tls_key_file, enrollment_ca_file '
+                                     'FROM enrollment_settings WHERE id = 1').fetchone()
+    except sqlite3.Error as error:
+        raise InstallError('Could not read the existing enrollment TLS settings. '
+                           'Check that the enrollment database is available in ' + str(data_directory) + '.') from error
+    if not row:
+        raise InstallError('No existing enrollment TLS settings were found.')
+    return dict(zip(('tlsCertFile', 'tlsKeyFile', 'enrollmentCaFile'), row))
+
+
 def portal_node(arguments, payload=None):
     """Runs Configure-Enrollment.js inside the running portal container."""
     result = subprocess.run(['docker', 'compose', 'exec', '-T', 'portal', 'node', 'Configure-Enrollment.js', *arguments],
@@ -270,9 +310,11 @@ def read_settings():
     settings = {}
     if ENV_FILE.exists():
         for line in ENV_FILE.read_text(encoding='utf-8').splitlines():
-            match = re.match(r'^([A-Z_][A-Z0-9_]*)=(.*)$', line.strip())
+            match = ENV_ASSIGNMENT.fullmatch(line)
             if match:
-                settings[match.group(1)] = match.group(2)
+                raw = (match.group(2) or '').strip()
+                quoted = re.fullmatch(r'''(['"])(.*?)\1\s*(?:#.*)?''', raw)
+                settings[match.group(1)] = quoted.group(2) if quoted else re.split(r'\s+#', raw, maxsplit=1)[0].rstrip()
     return settings
 
 
@@ -299,9 +341,12 @@ def collect(args, previous):
     portal_port = args.portal_port or ask('Portal port on 127.0.0.1', previous.get('PORTAL_PORT', 8080), port, interactive)
     settings = {'PORTAL_PORT': str(portal_port)}
     if mode == 'remote':
-        origin = args.public_origin or ask('Public portal URL (gateway web UIs open on its host with their own port)',
+        origin = args.public_origin or ask('Public portal URL',
                                            previous.get('PORTAL_PUBLIC_ORIGIN'), https_origin, interactive)
         settings['PORTAL_PUBLIC_ORIGIN'] = origin
+        domain = getattr(args, 'gateway_public_domain', None)
+        if domain is not None:
+            settings['GATEWAY_PUBLIC_DOMAIN'] = domain
     api_default = previous.get('GATEWAY_API_PORT', 8081 if mode == 'remote' else 0)
     api_port = args.api_port if args.api_port is not None else ask(
         'Provisioning API port on 127.0.0.1 (0 = off)', api_default, optional_port, interactive)
@@ -314,15 +359,10 @@ def collect(args, previous):
         ask_yes('Require two-step verification for all users', mfa_default, interactive)
     # Written either way, so a rerun keeps an administrator's "no" instead of falling back to the default.
     settings['PORTAL_REQUIRE_MFA'] = 'true' if require_mfa else 'false'
-    # Optional settings an administrator added to portal.env by hand are kept.
-    for key in ('PORTAL_IDLE_TIMEOUT_MINUTES', 'PORTAL_SESSION_HOURS', 'GATEWAY_MAX_TERMINALS',
-                'GATEWAY_MAX_TERMINALS_PER_USER', 'GATEWAY_ADDRESS_PORT', 'GATEWAY_LOOPBACK_ISOLATION'):
-        if key in previous:
-            settings[key] = previous[key]
     return mode, settings
 
 
-def collect_enrollment(args, settings, interactive):
+def collect_enrollment(args, settings, interactive, previous):
     """Returns the enrollment plan, or None when enrollment is left as it is."""
     if args.enrollment is False:
         return None
@@ -342,7 +382,7 @@ def collect_enrollment(args, settings, interactive):
         ip_default = primary_ipv4()
     listen_ip = args.enrollment_ip or ask('Enrollment listen IP (gateways connect to it)', ip_default, ipv4_value, interactive)
     reserved = {int(settings['PORTAL_PORT']), int(settings.get('GATEWAY_API_PORT', 0)),
-                int(settings.get('GATEWAY_ADDRESS_PORT', 0))}
+                int(previous.get('GATEWAY_ADDRESS_PORT') or 0)}
     if settings.get('PORTAL_PUBLIC_ORIGIN'):
         reserved.add(HTTPS_PORT)
     while True:
@@ -390,7 +430,9 @@ def collect_enrollment(args, settings, interactive):
     return {
         'listen_ip': listen_ip, 'port': enroll_port, 'port_start': first, 'port_end': last,
         'global': global_enrollment, 'interface': interface, 'relay_setup': relay_setup, 'relay_target': relay_target,
-        'firewall': firewall, 'allowed_users': allowed, 'force': bool(configured)
+        'firewall': firewall, 'allowed_users': allowed, 'force': bool(configured),
+        'current_tls': current_enrollment_tls(previous) if configured else None,
+        'listener_disabled': previous.get('GATEWAY_ENROLLMENT_DISABLED') == 'true'
     }
 
 
@@ -398,15 +440,25 @@ def write_settings(settings, dry_run):
     step('Writing settings to ' + str(ENV_FILE))
     if any(re.search(r'[\s"\'\\]', value) for value in settings.values()):
         raise InstallError('Settings must not contain spaces, quotes or backslashes.')
-    content = ('# Gateway Access portal settings, written by install-portal.py. Apply changes with: docker compose up -d\n'
-               '# Only non-secret settings belong here. See docs/admin-guide.md, section 9.\n' +
-               ''.join(key + '=' + value + '\n' for key, value in settings.items()))
     if dry_run:
         info('[dry-run] ' + ' '.join(key + '=' + value for key, value in settings.items()))
         return
-    ENV_FILE.write_text(content, encoding='utf-8')
-    os.chown(ENV_FILE, 0, 0)
-    os.chmod(ENV_FILE, 0o644)
+    # Keep administrator-managed Compose settings verbatim. The installer only owns the values it sets or clears.
+    managed = settings.keys() | INSTALLER_REMOVABLE_SETTINGS
+    previous = ENV_FILE.read_text(encoding='utf-8') if ENV_FILE.exists() else ''
+    preserved = []
+    for line in previous.removeprefix(ENV_HEADER).splitlines(keepends=True):
+        assignment = ENV_ASSIGNMENT.fullmatch(line.rstrip('\r\n'))
+        if not assignment or assignment.group(1) not in managed:
+            preserved.append(line)
+    content = ENV_HEADER + ''.join(key + '=' + value + '\n' for key, value in settings.items()) + ''.join(preserved)
+    permissions = S_IMODE(ENV_FILE.stat().st_mode) if ENV_FILE.exists() else 0o644
+    with tempfile.TemporaryDirectory(dir=ENV_FILE.parent) as work:
+        candidate = Path(work) / ENV_FILE.name
+        candidate.write_text(content, encoding='utf-8')
+        os.chown(candidate, 0, 0)
+        os.chmod(candidate, permissions)
+        os.replace(candidate, ENV_FILE)
 
 
 def prepare_folders(dry_run):
@@ -442,14 +494,74 @@ def openssl(arguments):
     return result.stdout
 
 
+def enrollment_certificate_problem(certificate, key, address):
+    try:
+        start = openssl(['x509', '-in', certificate, '-noout', '-startdate']).partition('=')[2].strip()
+        if ssl.cert_time_to_seconds(start) > time.time():
+            return 'the certificate is not valid yet'
+    except (InstallError, ValueError):
+        return 'the certificate could not be read'
+    try:
+        openssl(['x509', '-in', certificate, '-noout', '-checkend', '0'])
+    except InstallError:
+        return 'the certificate has expired'
+    try:
+        openssl(['x509', '-in', certificate, '-noout', '-checkip', address])
+    except InstallError:
+        return 'the certificate needs an IP subject alternative name for ' + address
+    try:
+        cert_key = openssl(['x509', '-in', certificate, '-noout', '-pubkey'])
+        if openssl(['pkey', '-in', key, '-passin', 'pass:', '-pubout']) != cert_key:
+            return 'the private key does not match the certificate'
+    except InstallError:
+        return 'the private key could not be read'
+
+
+def usable_private_key(key):
+    if not key.is_file():
+        return False
+    try:
+        openssl(['pkey', '-in', key, '-passin', 'pass:', '-noout', '-check'])
+        return True
+    except InstallError:
+        return False
+
+
+def installer_issued_certificate(certificate):
+    if not ENROLL_CA_CERT.is_file() or not ENROLL_CA_KEY.is_file():
+        return False
+    try:
+        subject = openssl(['x509', '-in', ENROLL_CA_CERT, '-noout', '-subject', '-nameopt', 'RFC2253']).strip()
+        if subject != 'subject=CN=' + ENROLL_CA_NAME:
+            return False
+        openssl(['verify', '-no_check_time', '-trusted', ENROLL_CA_CERT, certificate])
+        return True
+    except InstallError:
+        return False
+
+
 def prepare_enrollment_tls(plan, dry_run):
-    """Creates the enrollment CA and listener certificate in data/tls unless they already exist."""
+    """Validate the listener pair and renew installer-issued certificates with the existing CA."""
     step('Preparing the enrollment TLS files in ' + str(TLS_DIR))
-    if ENROLL_CERT.exists() != ENROLL_KEY.exists():
-        raise InstallError('Put both ' + ENROLL_CERT.name + ' and ' + ENROLL_KEY.name + ' in ' + str(TLS_DIR) + ', or neither.')
-    if ENROLL_CERT.exists():
-        info('Keeping the existing ' + ENROLL_CERT.name + ' and ' + ENROLL_KEY.name + '.')
-        return
+    address = plan['listen_ip']
+    current = plan.get('current_tls')
+    certificate = enrollment_host_path(current['tlsCertFile']) if current else ENROLL_CERT
+    key = enrollment_host_path(current['tlsKeyFile']) if current else ENROLL_KEY
+    default_paths = certificate == ENROLL_CERT and key == ENROLL_KEY
+    if certificate.exists() != key.exists() or (not default_paths and not certificate.exists()):
+        raise InstallError('Provide the enrollment certificate at ' + str(certificate) + ' and its private key at ' + str(key) + '.')
+    if (certificate.exists() or not dry_run) and not shutil.which('openssl'):
+        raise InstallError('Install openssl to verify or issue enrollment TLS certificates.')
+    if certificate.exists():
+        problem = enrollment_certificate_problem(certificate, key, address)
+        if not problem:
+            info('Keeping the existing enrollment certificate for ' + address + '.')
+            return current or {'tlsCertFile': container_path(certificate), 'tlsKeyFile': container_path(key),
+                               'enrollmentCaFile': container_path(ENROLL_CA_CERT) if ENROLL_CA_CERT.exists() else None}
+        if not default_paths or not installer_issued_certificate(certificate):
+            raise InstallError('Cannot reuse enrollment TLS for ' + address + ' because ' + problem + '. Put a valid certificate '
+                               'with this IP in its subject alternative names at ' + str(certificate) +
+                               ' and its matching private key at ' + str(key) + ', then rerun the installer.')
     if not ENROLL_CA_CERT.exists() and ENROLL_CA_KEY.exists():
         raise InstallError(ENROLL_CA_KEY.name + ' exists without ' + ENROLL_CA_CERT.name + ' in ' + str(TLS_DIR) + '.')
     new_ca = not ENROLL_CA_CERT.exists()
@@ -457,36 +569,58 @@ def prepare_enrollment_tls(plan, dry_run):
         raise InstallError('Cannot issue ' + ENROLL_CERT.name + ': ' + ENROLL_CA_KEY.name + ' is missing. Put your own ' +
                            ENROLL_CERT.name + ' and ' + ENROLL_KEY.name + ' in ' + str(TLS_DIR) + ', or remove ' +
                            ENROLL_CA_CERT.name + ' to create a new CA (gateways then need new bundles).')
-    names = 'IP:' + plan['listen_ip']
+    if not new_ca:
+        try:
+            openssl(['x509', '-in', ENROLL_CA_CERT, '-noout', '-checkend', '0'])
+        except InstallError as error:
+            raise InstallError('The enrollment CA is expired or unreadable. Replace the CA and distribute new bundles, '
+                               'or install your own enrollment certificate and matching private key.') from error
+    names = 'IP:' + address
+    paths = {'tlsCertFile': container_path(ENROLL_CERT), 'tlsKeyFile': container_path(ENROLL_KEY),
+             'enrollmentCaFile': container_path(ENROLL_CA_CERT)}
     if dry_run:
         info('[dry-run] ' + ('create a private enrollment CA (10 years) and ' if new_ca else 'use the existing CA to issue ') +
              ENROLL_CERT.name + ' for ' + names + ' (825 days)')
-        return
-    if not shutil.which('openssl'):
-        raise InstallError('openssl was not found. Install it, or put your own enrollment certificate in ' + str(TLS_DIR) + '.')
+        return paths
     DATA.mkdir(exist_ok=True)
     TLS_DIR.mkdir(exist_ok=True)
     old_umask = os.umask(0o077)
     try:
-        with tempfile.TemporaryDirectory() as work:
+        with tempfile.TemporaryDirectory(dir=TLS_DIR) as work:
             work = Path(work)
+            ca_certificate = ENROLL_CA_CERT
+            ca_key = ENROLL_CA_KEY
             if new_ca:
+                ca_certificate = work / ENROLL_CA_CERT.name
+                ca_key = work / ENROLL_CA_KEY.name
                 openssl(['req', '-x509', '-newkey', 'rsa:3072', '-sha256', '-days', '3650', '-nodes',
-                         '-keyout', ENROLL_CA_KEY, '-out', ENROLL_CA_CERT, '-subj', '/CN=Gateway Access enrollment CA',
+                         '-keyout', ca_key, '-out', ca_certificate, '-subj', '/CN=' + ENROLL_CA_NAME,
                          '-addext', 'basicConstraints=critical,CA:TRUE,pathlen:0',
                          '-addext', 'keyUsage=critical,keyCertSign,cRLSign'])
             extensions = work / 'server.ext'
             extensions.write_text('basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n'
                                   'extendedKeyUsage=serverAuth\nsubjectAltName=' + names + '\n', encoding='utf-8')
             request = work / 'server.csr'
-            openssl(['req', '-new', '-newkey', 'rsa:3072', '-nodes', '-keyout', ENROLL_KEY, '-out', request,
-                     '-subj', '/CN=' + plan['listen_ip']])
-            openssl(['x509', '-req', '-in', request, '-CA', ENROLL_CA_CERT, '-CAkey', ENROLL_CA_KEY,
+            next_key = work / ENROLL_KEY.name
+            next_certificate = work / ENROLL_CERT.name
+            old_key = usable_private_key(ENROLL_KEY)
+            key_args = ['-key', ENROLL_KEY, '-passin', 'pass:'] if old_key else [
+                '-newkey', 'rsa:3072', '-nodes', '-keyout', next_key]
+            openssl(['req', '-new', *key_args, '-out', request, '-subj', '/CN=' + address])
+            openssl(['x509', '-req', '-in', request, '-CA', ca_certificate, '-CAkey', ca_key,
                      '-set_serial', '0x' + secrets.token_hex(16), '-days', '825', '-sha256', '-extfile', extensions,
-                     '-out', ENROLL_CERT])
+                     '-out', next_certificate])
+            openssl(['verify', '-verify_ip', address, '-purpose', 'sslserver', '-trusted', ca_certificate, next_certificate])
+            if new_ca:
+                os.replace(ca_key, ENROLL_CA_KEY)
+                os.replace(ca_certificate, ENROLL_CA_CERT)
+            if not old_key:
+                os.replace(next_key, ENROLL_KEY)
+            os.replace(next_certificate, ENROLL_CERT)
     finally:
         os.umask(old_umask)
     info(('Created a private enrollment CA and ' if new_ca else 'Issued ') + ENROLL_CERT.name + ' for ' + names + ' (825 days).')
+    return paths
 
 
 def run_checked(command, message):
@@ -622,83 +756,17 @@ def install_firewall(plan, dry_run):
     info('Rules are reapplied at boot by ' + FIREWALL_UNIT.name + '.')
 
 
-def install_browser_ports(first, last, excluded, dry_run):
-    """Remote mode: connections to the gateway browser ports on this server's addresses go to the HTTPS proxy on
-    port 443. The proxy keeps the port in the Host header, and the portal picks the gateway from it."""
-    step('Publishing the gateway browser ports ' + str(first) + '-' + str(last) + ' through the HTTPS proxy')
-    excluded = sorted({number for number in excluded if number and first <= number <= last})
-    script = ('#!/bin/sh\n'
-              '# Written by install-portal.py. Sends connections to the gateway browser ports on this server\'s\n'
-              '# addresses (https://<portal host>:<browser port>) to the HTTPS proxy on port ' + str(HTTPS_PORT) + '.\n'
-              '# Loopback is not redirected, so the relay tunnel ports keep working. Usage: ' + BROWSER_SCRIPT.name + ' start|stop\n'
-              'set -eu\n'
-              'CHAIN=' + BROWSER_CHAIN + '\n'
-              'PORTS=' + str(first) + ':' + str(last) + '\n'
-              'EXCLUDED="' + ' '.join(str(number) for number in excluded) + '"\n'
-              'remove_jumps() {\n'
-              '    for hook in PREROUTING OUTPUT; do\n'
-              '        "$1" -w -t nat -S "$hook" | grep -e "-j $CHAIN\\$" | sed "s/^-A /-D /" | while read -r rule; do\n'
-              '            "$1" -w -t nat $rule\n'
-              '        done\n'
-              '    done\n'
-              '}\n'
-              'apply() {\n'
-              '    "$1" -w -t nat -N "$CHAIN" 2>/dev/null || "$1" -w -t nat -F "$CHAIN"\n'
-              '    for port in $EXCLUDED; do "$1" -w -t nat -A "$CHAIN" -p tcp --dport "$port" -j RETURN; done\n'
-              '    "$1" -w -t nat -A "$CHAIN" -p tcp -j REDIRECT --to-ports ' + str(HTTPS_PORT) + '\n'
-              '    remove_jumps "$1"\n'
-              '    "$1" -w -t nat -I PREROUTING 1 -p tcp --dport "$PORTS" -m addrtype --dst-type LOCAL -j "$CHAIN"\n'
-              '    "$1" -w -t nat -I OUTPUT 1 -p tcp --dport "$PORTS" ! -d "$2" -m addrtype --dst-type LOCAL -j "$CHAIN"\n'
-              '}\n'
-              'remove() {\n'
-              '    remove_jumps "$1"\n'
-              '    "$1" -w -t nat -F "$CHAIN" 2>/dev/null || true\n'
-              '    "$1" -w -t nat -X "$CHAIN" 2>/dev/null || true\n'
-              '}\n'
-              'ipv6() { command -v ip6tables >/dev/null 2>&1 && ip6tables -w -t nat -S >/dev/null 2>&1; }\n'
-              'case "${1:-start}" in\n'
-              'start) apply iptables 127.0.0.0/8; if ipv6; then apply ip6tables ::1/128; fi ;;\n'
-              'stop) remove iptables; if ipv6; then remove ip6tables; fi ;;\n'
-              '*) echo "Usage: $0 start|stop" >&2; exit 2 ;;\n'
-              'esac\n')
-    unit = ('[Unit]\n'
-            'Description=Gateway Access: publish the gateway browser ports through the HTTPS proxy\n'
-            'After=network-pre.target\n'
-            'Wants=network-pre.target\n\n'
-            '[Service]\n'
-            'Type=oneshot\n'
-            'RemainAfterExit=yes\n'
-            'ExecStart=' + str(BROWSER_SCRIPT) + ' start\n'
-            'ExecStop=' + str(BROWSER_SCRIPT) + ' stop\n\n'
-            '[Install]\n'
-            'WantedBy=multi-user.target\n')
-    if dry_run:
-        info('[dry-run] write ' + str(BROWSER_SCRIPT) + ' and ' + str(BROWSER_UNIT) + ' (excluded: ' +
-             (', '.join(str(number) for number in excluded) or 'none') + ')')
-        return
-    if not shutil.which('iptables'):
-        raise InstallError('iptables was not found. It is needed to publish the gateway browser ports.')
-    BROWSER_SCRIPT.write_text(script, encoding='utf-8')
-    os.chmod(BROWSER_SCRIPT, 0o755)
-    BROWSER_UNIT.write_text(unit, encoding='utf-8')
-    os.chmod(BROWSER_UNIT, 0o644)
-    run_checked(['systemctl', 'daemon-reload'], 'systemctl daemon-reload failed')
-    run_checked(['systemctl', 'enable', BROWSER_UNIT.name], 'Could not enable ' + BROWSER_UNIT.name)
-    run_checked(['systemctl', 'restart', BROWSER_UNIT.name], 'Could not publish the gateway browser ports')
-    info('TCP ' + str(first) + '-' + str(last) + ' on this server now reaches the HTTPS proxy; open it to staff networks.')
-
-
 def remove_browser_ports(dry_run):
     if not BROWSER_UNIT.exists():
         return
-    step('Removing the gateway browser port redirect (local mode)')
+    step('Removing the legacy gateway browser port redirect')
     if dry_run:
         info('[dry-run] systemctl disable --now ' + BROWSER_UNIT.name)
         return
-    subprocess.run(['systemctl', 'disable', '--now', BROWSER_UNIT.name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    run_checked(['systemctl', 'disable', '--now', BROWSER_UNIT.name], 'Could not stop the legacy gateway browser port redirect')
     BROWSER_UNIT.unlink()
     BROWSER_SCRIPT.unlink(missing_ok=True)
-    subprocess.run(['systemctl', 'daemon-reload'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    run_checked(['systemctl', 'daemon-reload'], 'Could not reload systemd after removing the gateway browser port redirect')
 
 
 def authorize_portal_key(public_key, server_ip):
@@ -736,8 +804,7 @@ def finish_enrollment(plan, settings):
             info('Authorized the portal relay key for ' + TUNNEL_USER + ' (from this server only).')
     payload = {
         'force': plan['force'], 'listenHost': plan['listen_ip'], 'port': plan['port'],
-        'tlsCertFile': container_path(ENROLL_CERT), 'tlsKeyFile': container_path(ENROLL_KEY),
-        'enrollmentCaFile': container_path(ENROLL_CA_CERT) if ENROLL_CA_CERT.exists() else None,
+        **plan['tls'],
         'automatic': {'enabled': plan['global'], 'interfaceName': plan['interface'],
                       'portStart': plan['port_start'], 'portEnd': plan['port_end']},
         'relay': {'platform': 'Linux', 'target': plan['relay_target'], 'hostPublicKeyFile': container_path(RELAY_HOST_KEY)}
@@ -755,7 +822,8 @@ def finish_enrollment(plan, settings):
     result = json.loads(applied.stdout.strip().splitlines()[-1])
     info(result.get('message', ''))
     wait_for_portal(int(settings['PORTAL_PORT']))
-    wait_for_listener(plan['port'], 'enrollment listener', 'portal', plan['listen_ip'])
+    if not plan['listener_disabled']:
+        wait_for_listener(plan['port'], 'enrollment listener', 'portal', plan['listen_ip'])
     if plan['relay_setup']:
         try:
             info(portal_node(['test-relay']))
@@ -802,16 +870,28 @@ def certificate_names(settings):
         portal_name = 'IP:' + str(ipaddress.ip_address(host))
     except ValueError:
         portal_name = 'DNS:' + host
-    return host, [portal_name]
+    names = [portal_name]
+    if settings.get('GATEWAY_PUBLIC_DOMAIN'):
+        names.append('DNS:*.' + settings['GATEWAY_PUBLIC_DOMAIN'])
+    return host, names
 
 
-def prepare_certificate(settings, dry_run):
+def prepare_certificate(settings, dry_run, gateway_domain_requested=False):
     """Creates a self-signed certificate for the proxy unless the administrator already put one in ./certs."""
     step('Preparing the HTTPS certificate in ' + str(CERTS))
     host, names = certificate_names(settings)
     if CERT_FILE.exists() != KEY_FILE.exists():
         raise InstallError('Put both ' + CERT_FILE.name + ' and ' + KEY_FILE.name + ' in ' + str(CERTS) + ', or neither.')
     if CERT_FILE.exists():
+        if len(names) > 1:
+            extensions = run(['openssl', 'x509', '-in', CERT_FILE, '-noout', '-ext', 'subjectAltName'],
+                             dry_run, quiet=True).stdout or ''
+            public_names = re.split(r'[,\s]+', extensions)
+            if not dry_run and names[1].lower() not in (name.lower() for name in public_names):
+                message = 'Put a proxy certificate covering the portal and ' + names[1][4:] + ' in ' + str(CERTS) + '.'
+                if gateway_domain_requested:
+                    raise InstallError(message)
+                info('Remote gateway certificate needs updating. ' + message)
         info('Keeping the existing certificate ' + str(CERT_FILE) + '.')
     else:
         command = ['openssl', 'req', '-x509', '-newkey', 'rsa:3072', '-sha256', '-days', '825', '-nodes',
@@ -915,6 +995,8 @@ def parse_args():
     parser.add_argument('--mode', type=mode_value, help='remote (behind an HTTPS reverse proxy, default) or local')
     parser.add_argument('--portal-port', type=port, help='portal listener on 127.0.0.1 (default 8080)')
     parser.add_argument('--public-origin', type=https_origin, help='remote mode: portal URL, e.g. https://portal.example.com')
+    parser.add_argument('--gateway-public-domain', type=gateway_public_domain,
+                        help='remote gateway wildcard DNS suffix from the Public Suffix List; pass an empty value to clear')
     parser.add_argument('--api-port', type=optional_port, help='loopback provisioning API port, 0 = off (remote default 8081)')
     parser.add_argument('--require-mfa', action=argparse.BooleanOptionalAction, default=None,
                         help='require two-step verification for all users (default: yes)')
@@ -962,7 +1044,13 @@ def main():
     previous = read_settings()
     image = args.image or compose_env_value('PORTAL_IMAGE') or 'local'
     mode, settings = collect(args, previous)
-    plan = collect_enrollment(args, settings, not args.yes and sys.stdin.isatty())
+    proxy_settings = dict(settings)
+    if mode == 'remote' and 'GATEWAY_PUBLIC_DOMAIN' not in settings:
+        try:
+            proxy_settings['GATEWAY_PUBLIC_DOMAIN'] = gateway_public_domain(previous.get('GATEWAY_PUBLIC_DOMAIN', ''))
+        except argparse.ArgumentTypeError:
+            info('The existing GATEWAY_PUBLIC_DOMAIN is invalid. Configure a public suffix for wildcard gateway hostnames.')
+    plan = collect_enrollment(args, settings, not args.yes and sys.stdin.isatty(), previous)
 
     step('Plan')
     info(('Upgrade' if previous else 'Install') + ' in ' + str(PROJECT) + ' (the data folder is kept)')
@@ -971,8 +1059,8 @@ def main():
     if mode == 'remote':
         info('HTTPS reverse proxy container on port ' + str(HTTPS_PORT) + ', certificate in ' + str(CERTS) +
              (' (existing)' if CERT_FILE.exists() else ' (self-signed, created now)'))
-        info('Gateway web UIs: ' + settings['PORTAL_PUBLIC_ORIGIN'] + ':<browser port>, the tunnel port range ' +
-             ('(' + str(plan['port_start']) + '-' + str(plan['port_end']) + ') ' if plan else '') + 'is redirected to the proxy')
+        if proxy_settings.get('GATEWAY_PUBLIC_DOMAIN'):
+            info('Gateway web UIs use separate hostnames under ' + proxy_settings['GATEWAY_PUBLIC_DOMAIN'] + '.')
     if plan:
         info('Enrollment: https://' + plan['listen_ip'] + ':' + str(plan['port']) + ', TLS in ' + str(TLS_DIR) +
              ', tunnel ports ' + str(plan['port_start']) + '-' + str(plan['port_end']) + ', global enrollment ' +
@@ -990,21 +1078,21 @@ def main():
     if plan and not args.dry_run and not container_running(CONTAINER_NAME) and port_in_use(plan['port'], plan['listen_ip']):
         raise InstallError('Port ' + str(plan['port']) + ' on ' + plan['listen_ip'] + ' is already used by another program.')
 
+    if mode == 'remote':
+        prepare_certificate(proxy_settings, args.dry_run, bool(settings.get('GATEWAY_PUBLIC_DOMAIN')))
+    if plan:
+        plan['tls'] = prepare_enrollment_tls(plan, args.dry_run)
     write_settings(settings, args.dry_run)
     write_compose_env(mode, image, args.dry_run)
     if plan:
-        prepare_enrollment_tls(plan, args.dry_run)
         if plan['relay_setup']:
             setup_relay(args.dry_run)
             if plan['firewall']:
                 install_firewall(plan, args.dry_run)
     prepare_folders(args.dry_run)
-    if mode == 'remote':
-        prepare_certificate(settings, args.dry_run)
-    else:
-        remove_browser_ports(args.dry_run)
     start(mode, image, args.dry_run)
     if args.dry_run:
+        remove_browser_ports(True)
         step('Dry run complete. Nothing was changed.')
         return
     token = wait_for_portal(int(settings['PORTAL_PORT']))
@@ -1012,38 +1100,29 @@ def main():
         wait_for_listener(HTTPS_PORT, 'HTTPS proxy', 'proxy')
     if plan:
         finish_enrollment(plan, settings)
-    # Gateway web UIs use the browser ports of the automatic enrollment range (asked after the rebuild, so an
-    # upgraded portal answers).
-    browser_ports = None
-    if mode == 'remote':
-        status = enrollment_status() or {}
-        if status.get('configured') and status.get('portStart'):
-            browser_ports = (status['portStart'], status['portEnd'], {status.get('enrollmentPort')})
-            install_browser_ports(*browser_ports, False)
-        else:
-            info('Gateway browser ports are published once enrollment is configured; rerun this installer then.')
+    remove_browser_ports(False)
 
     step('Next steps')
     url = settings.get('PORTAL_PUBLIC_ORIGIN', 'http://localhost:' + settings['PORTAL_PORT'])
     if mode == 'remote':
-        info('The portal answers through the HTTPS proxy container at ' + url + ', each gateway web UI at ' + url +
-             ':<browser port>.')
-        info('Open TCP ' + str(HTTPS_PORT) + (' and ' + str(browser_ports[0]) + '-' + str(browser_ports[1]) if browser_ports else '') +
-             ' to staff networks. No DNS records are needed for gateways.')
-        info('A self-signed certificate shows a browser warning until you replace it (docs/admin-guide.md, section 6).')
+        info('The portal answers through the HTTPS proxy container at ' + url + '.')
+        info('Open TCP ' + str(HTTPS_PORT) + ' to staff networks for the portal and isolated gateway web UIs.')
+        info('A self-signed certificate shows a browser warning until you replace it (docs/admin/admin-guide.md, section 6).')
     if token:
         info('1. Read the one-time setup token:  sudo cat ' + str(token))
         info('2. Open ' + url + ', enter the token and create the admin password. The token file is then deleted.')
     else:
         info('Initial setup is already complete. Open ' + url + ' and sign in.')
-    if plan:
+    if plan and plan['listener_disabled']:
+        info('Enrollment settings were saved. The listener remains disabled by GATEWAY_ENROLLMENT_DISABLED in portal.env.')
+    elif plan:
         info('Enrollment is ready at https://' + plan['listen_ip'] + ':' + str(plan['port']) + '. Open Enrollment → Global bundle,')
         info('generate a bundle with that URL and give it to the deployment team. Open TCP ' + str(plan['port']) +
              ' and 22 from the gateways.')
         info('To use your own enrollment certificate, replace ' + str(ENROLL_CERT) + ' and ' + ENROLL_KEY.name +
              ', then run: docker compose restart portal')
     else:
-        info('Enrollment: Enrollment → Settings in the portal (docs/admin-guide.md, sections 4 and 5).')
+        info('Enrollment: Enrollment → Settings in the portal (docs/admin/admin-guide.md, sections 4 and 5).')
     info('Logs: docker compose logs -f portal   Status: docker compose ps')
 
 

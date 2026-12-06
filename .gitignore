@@ -1,0 +1,36 @@
+# Runtime data, secrets and machine-specific settings: created on each server by install-portal.py.
+data/
+config/
+certs/
+portal.env
+*.env
+.env
+.env.*
+*.sqlite3
+*.sqlite3-*
+*.pem
+*.key
+*.crt
+*.cer
+*.der
+*.pfx
+*.p12
+*.secret
+id_rsa
+id_ed25519
+id_ecdsa
+*-enroll.sh
+.enrollment-bundle-*
+setup-token.txt
+gateways.json
+*.json.addresses.json
+GatewayAccess/
+archive/
+
+# Dependencies and local tooling
+node_modules/
+.npm-cache/
+__pycache__/
+*.pyc
+.vscode/
+.idea/

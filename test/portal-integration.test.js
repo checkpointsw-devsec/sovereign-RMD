@@ -26,6 +26,7 @@ const { Alerts } = require('../lib/alerts');
 const root = path.resolve(__dirname, '..');
 const portalHost = 'portal.webportal.example.com';
 const portalOrigin = 'https://' + portalHost;
+const gatewayPublicDomain = 'github.io';
 const cert = require.resolve('ssh2/test/fixtures/https_cert.pem');
 const key = require.resolve('ssh2/test/fixtures/https_key.pem');
 
@@ -64,6 +65,7 @@ function request(port, host, url, options = {}) {
     return new Promise((resolve, reject) => {
         const req = http.request({
             host: literal || '127.0.0.1', port, path: url, method: options.method || 'GET',
+            agent: false,
             headers: { Host: host, 'X-Forwarded-Proto': 'https', ...options.headers }
         }, res => {
             const chunks = [];
@@ -213,7 +215,7 @@ test('administrators configure automatic identities and save reusable bundles in
     }
     const [port, enrollmentPort] = ports;
     const hostKey = path.join(directory, 'relay.pub');
-    fs.writeFileSync(hostKey, utils.generateKeyPairSync('ed25519').public);
+    fs.copyFileSync(require.resolve('ssh2/test/fixtures/keyParser/openssh_new_ed25519.pub'), hostKey);
     const store = openDatabase(directory);
     await saveSettings(store, {
         listenHost: '127.0.0.1', port: enrollmentPort, tlsCertFile: cert, tlsKeyFile: key,
@@ -283,7 +285,7 @@ test('administrators configure automatic identities and save reusable bundles in
     assert.ok(content.includes("bootstrap_interface='Mgmt'"));
 });
 
-test('global credentials restore revoked gateways only after successful relay updates and preserve individual-token revocation', { timeout: 30000 }, async t => {
+test('revoked gateway restoration requires device proof and successful relay updates', { timeout: 30000 }, async t => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-global-reenroll-test-'));
     const store = openDatabase(directory);
     let child;
@@ -421,7 +423,9 @@ test('global credentials restore revoked gateways only after successful relay up
     fs.unlinkSync(failRelay);
     assert.equal((await enroll('/unregister', deviceSecret, { id })).status, 204);
     fs.writeFileSync(failRelay, '');
-    const renewed = { ...input, deviceSecret: renewedSecret };
+    const newCredential = { ...input, deviceSecret: renewedSecret };
+    assert.equal((await enroll('/automatic', globalSecret, newCredential)).status, 409);
+    const renewed = { ...newCredential, previousDeviceSecret: deviceSecret };
     assert.equal((await enroll('/automatic', globalSecret, renewed)).status, 502);
     assert.equal(record().revoked, 1);
     assert.equal(record().access_pending, 1);
@@ -581,19 +585,25 @@ test('a gateway that lost its key re-enrolls under its ID, and status and alerts
     const first = await enroll('/automatic', globalSecret, original);
     assert.equal(first.status, 201, first.body);
     const id = first.body.split('\n')[1];
-    // The gateway lost its saved key and device credential. It has not leased and its tunnel is down (offline).
+    // The gateway has not leased and its tunnel is down (offline).
     const recreated = { ...original, tunnelPublicKey: newKey(), deviceSecret: 'c'.repeat(64) };
-    const second = await enroll('/automatic', globalSecret, recreated);
+    const denied = await enroll('/automatic', globalSecret, recreated);
+    assert.equal(denied.status, 403, denied.body);
+    assert.match(denied.body, /requires the existing device credential/);
+    const keyOf = input => input.tunnelPublicKey.split(' ')[1];
+    assert.deepEqual(fs.readFileSync(relayLog, 'utf8').trim().split('\n'), ['true ' + keyOf(original)]);
+    assert.equal(store.db.prepare('SELECT tunnel_public_key FROM gateways WHERE id = ?').get(id).tunnel_public_key,
+        original.tunnelPublicKey);
+    const second = await enroll('/automatic', globalSecret, { ...recreated, previousDeviceSecret: original.deviceSecret });
     assert.equal(second.status, 200, second.body);
     assert.equal(second.body.split('\n')[1], id);
-    const keyOf = input => input.tunnelPublicKey.split(' ')[1];
     assert.deepEqual(fs.readFileSync(relayLog, 'utf8').trim().split('\n'),
         ['true ' + keyOf(original), 'false ' + keyOf(original), 'true ' + keyOf(recreated)]);
     assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM gateways').get().count, 1);
     assert.equal((await enroll('/lease', original.deviceSecret, { id })).status, 401);
     assert.equal((await enroll('/lease', recreated.deviceSecret, { id })).status, 204);
     // Online now: another new key for the same device is refused instead of creating a duplicate.
-    const third = await enroll('/automatic', globalSecret, { ...original, tunnelPublicKey: newKey(), deviceSecret: 'd'.repeat(64) });
+    const third = await enroll('/automatic', globalSecret, { ...recreated, tunnelPublicKey: newKey() });
     assert.equal(third.status, 409);
     assert.match(third.body, /still connected with its previous key/);
     assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM gateways').get().count, 1);
@@ -636,6 +646,9 @@ test('the gateway table offers cleanup of older registrations and removal of unr
     });
     const probe = net.createServer();
     const port = await listen(probe);
+    const apiProbe = net.createServer();
+    const apiPort = await listen(apiProbe);
+    await new Promise(resolve => apiProbe.close(resolve));
     await new Promise(resolve => probe.close(resolve));
     // One device enrolled three times (same SSH host key and base ID), plus an unrelated gateway with the same key.
     const fingerprint = 'SHA256:' + 'C'.repeat(43);
@@ -654,12 +667,14 @@ test('the gateway table offers cleanup of older registrations and removal of unr
     }
     seed.db.prepare('INSERT INTO gateway_status (id, enrollment_event, enrollment_at) VALUES (?, ?, ?)')
         .run('gw7FCBF460-591ea1e4', 'gateway_rekeyed', Date.now());
+    const unregisterToken = new ApiTokens(seed.db).create('cleanup test', ['unregister'], 'admin', 1).secret;
     seed.db.close();
     child = spawn(process.execPath, [path.join(root, 'server.js')], {
         cwd: directory, env: {
             ...process.env, GATEWAY_DATA_DIR: directory, GATEWAYS_FILE: path.join(directory, 'missing.json'),
-            PORTAL_PORT: String(port), GATEWAY_ADDRESS_PORT: '', GATEWAY_ENROLLMENT_DISABLED: 'true', GATEWAY_API_PORT: '',
-            GATEWAY_REGISTRATION_TOKEN: '', PORTAL_PUBLIC_ORIGIN: portalOrigin, GATEWAY_PUBLIC_DOMAIN: ''
+            PORTAL_PORT: String(port), GATEWAY_ADDRESS_PORT: '', GATEWAY_ENROLLMENT_DISABLED: 'true', GATEWAY_API_PORT: String(apiPort),
+            GATEWAY_REGISTRATION_TOKEN: '', PORTAL_PUBLIC_ORIGIN: portalOrigin,
+            GATEWAY_PUBLIC_DOMAIN: 'gateways.example.com', GATEWAY_PUBLIC_HOSTS_FILE: ''
         }, stdio: ['ignore', 'pipe', 'pipe']
     });
     let stderr = '';
@@ -682,7 +697,16 @@ test('the gateway table offers cleanup of older registrations and removal of unr
     assert.equal((await post('/setup', { token: await setupToken, password: 'cleanup-password', confirmation: 'cleanup-password' })).status, 303);
     const cookie = (await post('/login', { username: 'admin', password: 'cleanup-password' })).headers['set-cookie'][0].split(';')[0];
     const get = url => request(port, portalHost, url, { headers: { Cookie: cookie } });
+    assert.match(stderr, /Remote gateway web access disabled/);
+    assert.equal((await get('/ssh?id=lab')).status, 200);
+    assert.equal((await post('/web?id=lab', {}, cookie)).status, 503);
+    assert.equal((await request(port, portalHost + ':21009', '/')).status, 421);
 
+    for (const route of ['/gateway-remove?id=missing', '/gateway-cleanup?id=%2F']) {
+        const missing = await get(route);
+        assert.equal(missing.status, 404);
+        assert.match(missing.body, /Not found/);
+    }
     const list = (await get('/')).body;
     assert.equal((list.match(/Clean up \d+ older/g) || []).length, 1);
     assert.match(list, /Manage gw7FCBF460-591ea1e4">gw7FCBF460-591ea1e4<\/a><\/td><td><div class="badges">.*?Clean up 2 older/);
@@ -699,6 +723,11 @@ test('the gateway table offers cleanup of older registrations and removal of unr
     assert.equal(removed.status, 303);
     assert.equal(removed.headers.location, '/enrollment-tokens');
 
+    const unregistered = await request(apiPort, 'localhost:' + apiPort, '/api/gateways/gw7FCBF460-591ea1e4', {
+        method: 'DELETE', headers: { Authorization: 'Bearer ' + unregisterToken }
+    });
+    assert.equal(unregistered.status, 204, unregistered.body);
+
     const check = openDatabase(directory);
     try {
         const ids = table => check.db.prepare('SELECT * FROM ' + table).all().map(row => row.gateway_id || row.id).sort();
@@ -709,7 +738,8 @@ test('the gateway table offers cleanup of older registrations and removal of unr
         const events = check.db.prepare("SELECT event, gateway_id FROM audit_log WHERE event IN ('gateway_removed', 'gateway_unregistered') ORDER BY id").all()
             .map(row => row.event + ' ' + row.gateway_id);
         assert.deepEqual(events, ['gateway_removed gw7FCBF460', 'gateway_unregistered gw7FCBF460-a4a0c450',
-            'gateway_removed gw7FCBF460-a4a0c450', 'gateway_unregistered lab', 'gateway_removed lab']);
+            'gateway_removed gw7FCBF460-a4a0c450', 'gateway_unregistered lab', 'gateway_removed lab',
+            'gateway_unregistered gw7FCBF460-591ea1e4']);
     } finally {
         check.db.close();
     }
@@ -757,14 +787,18 @@ test('remote portal handles 10,000 registrations and 100 parallel SSH and HTTPS 
     const web = https.createServer({ cert: fs.readFileSync(cert), key: fs.readFileSync(key) },
         (req, res) => {
             if (req.url !== '/cookie-test') return res.end('gateway-ready');
-            res.setHeader('Set-Cookie', 'Session=abc; Path=/; Secure; HttpOnly');
+            res.setHeader('Set-Cookie', 'Session=abc; Domain=localhost; Path=/; Secure; HttpOnly');
             res.end(req.headers.cookie || '');
         });
     const webSockets = new WebSocket.Server({ server: web });
     webSockets.on('connection', socket => socket.on('message', data => socket.send(data)));
     servers.push(web);
     const webPort = await listen(web);
-    const hostKey = utils.generateKeyPairSync('ed25519');
+    const hostKeyFixture = 'ssh2/test/fixtures/keyParser/openssh_new_ed25519';
+    const hostKey = {
+        public: fs.readFileSync(require.resolve(hostKeyFixture + '.pub')),
+        private: fs.readFileSync(require.resolve(hostKeyFixture))
+    };
     const fingerprint = 'SHA256:' + createHash('sha256')
         .update(utils.parseKey(hostKey.public).getPublicSSH()).digest('base64').replace(/=+$/, '');
     const ssh = new Server({ hostKeys: [hostKey.private] }, client => {
@@ -832,7 +866,7 @@ test('remote portal handles 10,000 registrations and 100 parallel SSH and HTTPS 
             PORTAL_PORT: String(portalPort), GATEWAYS_FILE: registry,
             GATEWAY_ENROLLMENT_DISABLED: '', GATEWAY_ENROLLMENT_CONFIG: configFile, GATEWAY_ADDRESS_PORT: '',
             GATEWAY_REGISTRATION_TOKEN: '', PORTAL_PUBLIC_ORIGIN: portalOrigin,
-            GATEWAY_PUBLIC_DOMAIN: '', GATEWAY_MAX_TERMINALS: '100',
+            GATEWAY_PUBLIC_DOMAIN: gatewayPublicDomain, GATEWAY_PUBLIC_HOSTS_FILE: '', GATEWAY_MAX_TERMINALS: '100',
             GATEWAY_MAX_TERMINALS_PER_USER: '100'
         },
         stdio: ['ignore', 'pipe', 'pipe']
@@ -880,7 +914,7 @@ test('remote portal handles 10,000 registrations and 100 parallel SSH and HTTPS 
         });
         assert.equal(launch.status, 303);
         const destination = new URL(launch.headers.location);
-        assert.equal(destination.host, portalHost + ':' + gateways[i].browserPort);
+        assert.match(destination.host, new RegExp('^gw-' + gateways[i].browserPort + '-[0-9a-f]{32}\\.github\\.io$'));
         const opened = await request(portalPort, destination.host, destination.pathname + destination.search);
         assert.equal(opened.status, 303);
         assert.match(opened.headers['set-cookie'][0], /;\s*Secure/i);
@@ -891,7 +925,7 @@ test('remote portal handles 10,000 registrations and 100 parallel SSH and HTTPS 
     const firstPage = await dashboard('/');
     assert.equal(firstPage.status, 200);
     assert.equal(firstPage.headers['strict-transport-security'], 'max-age=31536000');
-    assert.match(firstPage.headers['content-security-policy'], /form-action 'self' https:\/\/portal\.webportal\.example\.com:\*/);
+    assert.ok(firstPage.headers['content-security-policy'].includes("form-action 'self' https://" + sessions[0].host));
     assert.equal((firstPage.body.match(/<td class="gateway-label">/g) || []).length, 50);
     assert.match(firstPage.body, /<th>Label<\/th><th>Status<\/th><th>Hostname<\/th><th>Public IPv4<\/th><th>Public IPv6<\/th><th>Interface IP<\/th><th>Web UI<\/th><th>SSH<\/th>/);
     assert.doesNotMatch(firstPage.body, /HTTPS fingerprint|Local tunnel ports|Gateway services/);
@@ -935,15 +969,12 @@ test('remote portal handles 10,000 registrations and 100 parallel SSH and HTTPS 
     }
     await assert.rejects(openTerminal(portalPort, 'gateway-0', sessions[0].cookie), /Upgrade returned 503/);
 
-    // Browsers share cookies across ports: each gateway's cookies carry its own prefix, and a gateway never
-    // receives portal cookies or other gateways' cookies.
-    const ownJar = 'gw' + gateways[0].browserPort + '_';
-    const otherJar = 'gw' + gateways[1].browserPort + '_';
+    // The browser scopes gateway cookies by hostname. The proxy preserves names and removes Domain attributes.
     const cookieSet = await request(portalPort, sessions[0].host, '/cookie-test', { headers: { Cookie: sessions[0].gatewayCookie } });
-    assert.match(cookieSet.headers['set-cookie'][0], new RegExp('^' + ownJar + 'Session=abc; Path=/'));
+    assert.equal(cookieSet.headers['set-cookie'][0], 'Session=abc; Path=/; Secure; HttpOnly');
     const forwarded = await request(portalPort, sessions[0].host, '/cookie-test', {
         headers: { Cookie: [sessions[0].gatewayCookie, sessions[1].gatewayCookie, sessions[0].cookie,
-            ownJar + 'Session=mine', otherJar + 'Session=other', 'theme=dark'].join('; ') }
+            'Session=mine', 'theme=dark'].join('; ') }
     });
     assert.equal(forwarded.body, 'Session=mine; theme=dark');
 

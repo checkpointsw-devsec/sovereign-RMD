@@ -1,0 +1,14 @@
+# Send only application source to the builder.
+**
+!package.json
+!package-lock.json
+!server.js
+!Configure-Enrollment.js
+!Generate-GatewayBootstrap.js
+!Import-Enrollment.js
+!portal.css
+!connector.sh
+!gateway-enrollment.sh
+!gateway-bootstrap.sh.in
+!lib/*.js
+!lib/browser/*.js
