@@ -1,4 +1,4 @@
-# Send only application source to the builder.
+# Send only application source and deployment templates to the builder.
 **
 !package.json
 !package-lock.json
@@ -12,3 +12,6 @@
 !gateway-bootstrap.sh.in
 !lib/*.js
 !lib/browser/*.js
+!docker-compose.yml
+!proxy/nginx.conf
+!proxy/templates/portal.conf.template

@@ -47,6 +47,97 @@ class InstallerSettingsTest(unittest.TestCase):
                 self.assertNotIn('GATEWAY_API_PORT', updated)
                 self.assertEqual(updated['GATEWAY_ENROLLMENT_DISABLED'], 'true')
 
+    def test_enrollment_defaults_to_8443_and_keeps_a_configured_port(self):
+        options = ['install-portal.py', '--mode', 'remote', '--public-origin', 'https://portal.example.test',
+                   '--enrollment-ip', '192.0.2.10', '--no-relay-firewall', '--yes']
+        with mock.patch.object(installer.sys, 'argv', options):
+            args = installer.parse_args()
+        _, settings = installer.collect(args, {})
+        self.assertEqual(settings['PORTAL_PORT'], '8080')
+        self.assertEqual(installer.HTTPS_PORT, 443)
+        with mock.patch.object(installer, 'enrollment_status', return_value=None):
+            plan = installer.collect_enrollment(args, settings, False, {})
+        self.assertEqual(plan['port'], 8443)
+
+        with tempfile.TemporaryDirectory() as work:
+            project = Path(work)
+            data = project / 'data'
+            data.mkdir()
+            with contextlib.closing(sqlite3.connect(data / 'portal.sqlite3')) as connection:
+                connection.execute('CREATE TABLE enrollment_settings (id, port)')
+                connection.execute('INSERT INTO enrollment_settings VALUES (1, 18444)')
+                connection.commit()
+            with mock.patch.multiple(installer, PROJECT=project, DATA=data, CONFIG=project / 'config'), \
+                    mock.patch.object(installer, 'container_running', return_value=False), \
+                    mock.patch.object(installer, 'current_enrollment_tls'), contextlib.redirect_stdout(io.StringIO()):
+                self.assertIsNone(installer.collect_enrollment(args, settings, False, {}))
+                args.reconfigure_enrollment = True
+                self.assertEqual(installer.collect_enrollment(args, settings, False, {})['port'], 18444)
+                args.enrollment_port = 9443
+                self.assertEqual(installer.collect_enrollment(args, settings, False, {})['port'], 9443)
+
+
+class StandaloneInstallerTest(unittest.TestCase):
+    image = 'ghcr.io/example/gateway-access-portal@sha256:' + 'a' * 64
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.project = Path(directory.name)
+        patcher = mock.patch.object(installer, 'PROJECT', self.project)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        output = contextlib.redirect_stdout(io.StringIO())
+        output.__enter__()
+        self.addCleanup(output.__exit__, None, None, None)
+
+    def docker(self, command, dry_run, **kwargs):
+        self.assertFalse(dry_run)
+        if command[1] == 'cp':
+            name = command[2].removeprefix('temporary-container:/app/deploy/')
+            shutil.copyfile(PROJECT / name, command[3])
+        return subprocess.CompletedProcess(command, 0, stdout='temporary-container\n' if command[1] == 'create' else '')
+
+    def test_restores_only_missing_files_and_uses_the_prebuilt_image(self):
+        (self.project / 'install-portal.py').touch()
+        with mock.patch.object(installer, 'run', side_effect=self.docker) as run:
+            self.assertTrue(installer.prepare_deployment_files(self.image, False))
+        self.assertEqual([call.args[0][1] for call in run.call_args_list], ['pull', 'create', 'cp', 'cp', 'cp', 'rm'])
+        self.assertEqual(run.call_args_list[0].args[0][-1], self.image)
+        self.assertEqual(run.call_args_list[-1].args[0], ['docker', 'rm', '--volumes', 'temporary-container'])
+        for name in installer.DEPLOYMENT_FILES:
+            self.assertEqual((self.project / name).read_bytes(), (PROJECT / name).read_bytes())
+
+        (self.project / 'proxy/nginx.conf').write_text('# custom\n', encoding='utf-8')
+        (self.project / 'proxy/templates/portal.conf.template').unlink()
+        with mock.patch.object(installer, 'run', side_effect=self.docker) as run:
+            self.assertTrue(installer.prepare_deployment_files(self.image, False))
+            self.assertFalse(installer.prepare_deployment_files(self.image, False))
+        self.assertEqual([call.args[0][1] for call in run.call_args_list], ['pull', 'create', 'cp', 'rm'])
+        self.assertEqual((self.project / 'proxy/nginx.conf').read_text(encoding='utf-8'), '# custom\n')
+
+        with mock.patch.object(installer, 'run') as run:
+            installer.start('remote', self.image, False, portal_image_pulled=True)
+        self.assertEqual(run.call_args_list[0].args[0], ['docker', 'compose', 'pull', '--quiet', 'proxy'])
+        self.assertEqual(run.call_args_list[1].args[0], ['docker', 'compose', 'up', '-d', '--remove-orphans', '--no-build'])
+
+    def test_dry_run_changes_nothing_and_a_failed_extraction_leaves_no_files(self):
+        with mock.patch.object(installer, 'run') as run:
+            self.assertTrue(installer.prepare_deployment_files(self.image, True))
+        run.assert_not_called()
+        self.assertEqual(list(self.project.iterdir()), [])
+
+        def copy_failure(command, dry_run, **kwargs):
+            if command[1] == 'cp' and command[2].endswith('/nginx.conf'):
+                raise installer.InstallError('Missing file')
+            return self.docker(command, dry_run, **kwargs)
+
+        with mock.patch.object(installer, 'run', side_effect=copy_failure) as run:
+            with self.assertRaisesRegex(installer.InstallError, 'Could not extract proxy/nginx.conf'):
+                installer.prepare_deployment_files(self.image, False)
+        self.assertEqual(run.call_args.args[0], ['docker', 'rm', '--volumes', 'temporary-container'])
+        self.assertEqual(list(self.project.iterdir()), [])
+
 
 @unittest.skipUnless(shutil.which('openssl'), 'OpenSSL is required')
 class InstallerEnrollmentTlsTest(unittest.TestCase):

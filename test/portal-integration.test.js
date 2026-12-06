@@ -172,6 +172,11 @@ test('local portal remains available without reverse-proxy settings', { timeout:
     assert.equal(login.status, 303);
     assert.doesNotMatch(login.headers['set-cookie'][0], /;\s*Secure/i);
     const adminCookie = login.headers['set-cookie'][0].split(';')[0];
+    const enrollmentSettings = await request(port, 'localhost:' + port, '/enrollment-settings', {
+        headers: { Cookie: adminCookie }
+    });
+    assert.equal(enrollmentSettings.status, 200);
+    assert.match(enrollmentSettings.body, /name="port"[^>]+value="8443"/);
     const profilePorts = [31001, 31002, 31003, 31004].map(value => value === port ? value + 100 : value);
     const profile = { action: 'save', id: 'test-gateway', name: 'Test gateway', webHost: 'localhost',
         webPort: '443', browserPort: String(profilePorts[0]), webTunnelPort: String(profilePorts[1]),
@@ -260,6 +265,7 @@ test('administrators configure automatic identities and save reusable bundles in
     const login = await post('/login', { username: 'admin', password: 'automatic-ui-password' });
     const cookie = login.headers['set-cookie'][0].split(';')[0];
     const settingsPage = await request(port, 'localhost:' + port, '/enrollment-settings', { headers: { Cookie: cookie } });
+    assert.match(settingsPage.body, new RegExp('name="port"[^>]+value="' + enrollmentPort + '"'));
     assert.match(settingsPage.body, /name="identityMode"/);
     assert.match(settingsPage.body, /value="interface-mac" selected/);
     const saved = await post('/enrollment-settings', {

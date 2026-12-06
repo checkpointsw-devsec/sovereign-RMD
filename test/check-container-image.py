@@ -13,14 +13,16 @@ PROJECT = Path(__file__).resolve().parents[1]
 APP_FILES = ('package.json', 'package-lock.json', 'server.js', 'Configure-Enrollment.js',
              'Generate-GatewayBootstrap.js', 'Import-Enrollment.js', 'portal.css', 'connector.sh',
              'gateway-enrollment.sh', 'gateway-bootstrap.sh.in')
+DEPLOY_FILES = ('docker-compose.yml', 'proxy/nginx.conf', 'proxy/templates/portal.conf.template')
 PRIVATE_FILES = ('data/portal.sqlite3', 'data/enrollment.key', 'data/bundles/device-enroll.sh',
                  'data/tls/enrollment.key', 'config/private.pem', 'certs/portal.key', 'portal.env',
                  '.env', '.env.local', '.git/config', 'node_modules/private.js', 'device-enroll.sh',
-                 'lib/private.key', 'lib/browser/private.pem', 'lib/data/private.js')
+                 'lib/private.key', 'lib/browser/private.pem', 'lib/data/private.js',
+                 'docker-compose.override.yml', 'proxy/private.conf', 'proxy/templates/private.conf.template')
 
 
 def build_context(destination, sentinel):
-    sources = [PROJECT / name for name in (*APP_FILES, 'Dockerfile', '.dockerignore')]
+    sources = [PROJECT / name for name in (*APP_FILES, *DEPLOY_FILES, 'Dockerfile', '.dockerignore')]
     sources.extend(PROJECT.glob('lib/*.js'))
     sources.extend(PROJECT.glob('lib/browser/*.js'))
     for source in sources:
@@ -34,27 +36,38 @@ def build_context(destination, sentinel):
 
 
 def verify_images(archive, images, sentinel):
+    deployment_contents = {name: (PROJECT / name).read_bytes() for name in DEPLOY_FILES}
     with tarfile.open(archive, 'r') as saved:
         manifest = json.load(saved.extractfile('manifest.json'))
-        for image, prefix in images.items():
+        for image, (app_prefix, deploy_prefix) in images.items():
             entry = next(item for item in manifest if image in item['RepoTags'])
+            expected_deployment = {f'{deploy_prefix}/{name}': contents for name, contents in deployment_contents.items()}
             paths = set()
             for name in entry['Layers']:
                 with tarfile.open(fileobj=saved.extractfile(name), mode='r|*') as layer:
                     for member in layer:
                         if not member.isfile():
                             continue
-                        paths.add(member.name.lstrip('./'))
-                        if member.size == len(sentinel) and layer.extractfile(member).read() == sentinel:
+                        path = member.name.lstrip('./')
+                        paths.add(path)
+                        expected = expected_deployment.get(path)
+                        if expected is None and member.size != len(sentinel):
+                            continue
+                        contents = layer.extractfile(member).read()
+                        if contents == sentinel:
                             raise AssertionError(f'Private build sentinel found in {image} at {member.name}')
-            missing = {f'{prefix}/{name}' for name in (*APP_FILES, 'lib/server.js', 'lib/browser/terminal.js')} - paths
+                        if expected is not None and contents != expected:
+                            raise AssertionError(f'Deployment file differs from source in {image} at {member.name}')
+            expected_paths = {f'{app_prefix}/{name}' for name in (*APP_FILES, 'lib/server.js', 'lib/browser/terminal.js')}
+            missing = (expected_paths | expected_deployment.keys()) - paths
             if missing:
-                raise AssertionError(f'Expected application files missing from {image}: {sorted(missing)}')
+                raise AssertionError(f'Expected files missing from {image}: {sorted(missing)}')
 
 
 def main():
     suffix = uuid4().hex
-    images = {f'gateway-portal-packaging-test:{suffix}': 'app', f'gateway-portal-context-test:{suffix}': 'context'}
+    images = {f'gateway-portal-packaging-test:{suffix}': ('app', 'app/deploy'),
+              f'gateway-portal-context-test:{suffix}': ('context', 'context')}
     image, context_image = images
     sentinel = ('gateway-portal-packaging-sentinel-' + suffix).encode('ascii')
     built = []

@@ -20,6 +20,12 @@ COPY --chown=root:root server.js Configure-Enrollment.js Generate-GatewayBootstr
 COPY --chown=root:root connector.sh gateway-enrollment.sh gateway-bootstrap.sh.in ./
 COPY --chown=root:root lib/*.js ./lib/
 COPY --chown=root:root lib/browser/*.js ./lib/browser/
+
+# The standalone installer retrieves these deployment templates from the prebuilt image.
+COPY --chown=root:root docker-compose.yml ./deploy/docker-compose.yml
+COPY --chown=root:root proxy/nginx.conf ./deploy/proxy/nginx.conf
+COPY --chown=root:root proxy/templates/portal.conf.template ./deploy/proxy/templates/portal.conf.template
+
 RUN mkdir -p /app/data /app/config && chown gwportal:gwportal /app/data && chmod 700 /app/data
 
 USER 10001:10001

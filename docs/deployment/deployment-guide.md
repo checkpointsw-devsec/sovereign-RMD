@@ -45,7 +45,7 @@ Check the following:
 
 - [ ] **Bundle.** You have the enrollment bundle from the portal administrators (`automatic-enroll.sh` for the global rollout, or `<gateway>-enroll.sh` for a single gateway), and it hasn't expired. Global bundles are valid for 1–90 days.
 - [ ] **Outbound access.** The gateway can reach:
-  - the enrollment URL (HTTPS, for example `enroll.example.com:18444`);
+  - the enrollment URL (HTTPS, for example `enroll.example.com:8443`);
   - the relay on SSH port 22.
 - [ ] **Tools.** The gateway has `ssh`, `ssh-keygen`, `base64`, and `curl` (or `curl_cli` on Gaia).
 - [ ] **Interface.** For the global bundle, the gateway has the identity interface the administrators chose (normally `Mgmt`) with an address.

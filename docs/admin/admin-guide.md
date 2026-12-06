@@ -14,8 +14,8 @@ Browser ──HTTPS──► reverse proxy ──► portal container (127.0.0.1
 
 | Component | What it does | Requirements |
 | --- | --- | --- |
-| Portal server | Runs the portal container, its database and the enrollment listener | Linux server, always on, with Docker Engine 24 or newer and the Compose plugin. Python 3.9+ for the installer. |
-| SSH relay | Receives the gateways' outbound tunnels | OpenSSH server. Recommended: the portal server itself, dedicated to Gateway Access. |
+| Portal server | Runs the portal container, its database and the enrollment listener | Linux server with Python 3.9+, the Compose plugin and Docker Engine 24 or newer with host networking. For registry installs, the image must support the host CPU architecture. |
+| SSH relay | Receives the gateways' outbound tunnels | OpenSSH server. A dedicated portal server is the recommended relay. The local relay setup uses systemd to reload `sshd` and iptables for the tunnel firewall. |
 | Reverse proxy | Publishes the portal to remote staff over HTTPS | Included: the `proxy` container (nginx, port 443), set up by the installer in remote mode. Port 443 must be free on the host. |
 | DNS and certificates | Browser access and gateway enrollment | Remote web access requires an administrative origin and dedicated gateway hostnames, with TLS coverage for each. The enrollment listener uses a separate certificate. |
 
@@ -25,7 +25,7 @@ Network flows to open (scope each rule to the listed sources only):
 
 | From | To | Port | Purpose |
 | --- | --- | --- | --- |
-| Gateways | Portal server | Enrollment port, for example TCP 18444 (HTTPS) | Enrollment and lease checks |
+| Gateways | Portal server | TCP 8443 (HTTPS default) | Enrollment and lease checks |
 | Gateways | Relay | TCP 22 (SSH) | The tunnel |
 | Staff networks | Reverse proxy | TCP 443 | Portal and gateway web UIs |
 | Portal server | Relay | TCP 22 | Installing and removing gateway keys (only when the relay is a separate host) |
@@ -37,7 +37,7 @@ Choose a port range for automatic enrollment; the installer suggests `20000`–`
 ## 2. Install the portal
 
 1. Install Docker Engine and the Compose plugin from your distribution or Docker's repository. Check with `docker compose version`.
-2. Copy the project folder to the server, for example to `/opt/gateway-access`. Copy only the program files; runtime data comes later.
+2. To build from source, copy the program files to the server, for example to `/opt/gateway-access`. To deploy with the installer and a published image, follow [the registry instructions](#prebuilt-image-from-a-registry).
 3. Run the installer as root from that folder:
 
    ```sh
@@ -64,7 +64,7 @@ The installer:
 8. removes the old gateway browser-port redirect on an upgrade;
 9. tells you how to read the setup token.
 
-The project contains no keys, certificates, passwords or database. Everything secret is created on the server during installation and first start. The server needs `openssl`, `iptables` and `openssh-server` (for the local relay).
+The project contains no keys, certificates, passwords or database. Everything secret is created on the server during installation and first start. The installer uses OpenSSL to create and check TLS certificates.
 
 The container runs as an unprivileged user with a read-only file system, no Linux capabilities and `no-new-privileges`. It restarts automatically.
 
@@ -144,7 +144,7 @@ The portal signs in to the relay with its own SSH key; you install that key in [
 | Question / option | Default | Stored as |
 | --- | --- | --- |
 | Enrollment listen IP, `--enrollment-ip` | the server's primary IPv4 address | **Listen IP** |
-| Enrollment HTTPS port, `--enrollment-port` | `18444` | **HTTPS port** |
+| Enrollment HTTPS port, `--enrollment-port` | `8443` | **HTTPS port** |
 | Tunnel port range, `--tunnel-ports` | `20000-32000` (keep it outside `ip_local_port_range`) | **Port allocation** |
 | Global reusable enrollment, `--[no-]global-enrollment` | on | **Enable global reusable enrollment** |
 | Gateway identity interface, `--gateway-interface` | `Mgmt` (MAC address identity) | **Interface name** |
@@ -162,11 +162,11 @@ For an externally managed certificate, install a matching, valid certificate and
 
 **Manual setup** (separate relay, or after `--no-enrollment`):
 
-1. Obtain a TLS certificate for the enrollment URL the gateways will use, for example `https://enroll.example.com:18444`. Its subject alternative name must match that host name or IP. Put the certificate, its private key and any private CA certificate in `data/tls/`, then rerun `sudo python3 install-portal.py --yes` to set their permissions (owner 10001, mode `0600`).
+1. Obtain a TLS certificate for the enrollment URL the gateways will use, for example `https://enroll.example.com:8443`. Its subject alternative name must match that host name or IP. Put the certificate, its private key and any private CA certificate in `data/tls/`, then rerun `sudo python3 install-portal.py --yes` to set their permissions (owner 10001, mode `0600`).
 2. In the portal open **Enrollment → Settings** and fill in. Paths are inside the container, so they start with `/app/data/tls/` or `/app/config/`:
    - **HTTPS enrollment listener**:
      - **Listen IP**: the server address that gateways reach.
-     - **HTTPS port**: for example `18444`.
+     - **HTTPS port**: for example `8443`.
      - **TLS certificate path**: `/app/data/tls/enrollment.crt`
      - **TLS private key path**: `/app/data/tls/enrollment.key`
      - **Enrollment CA path**: only if the certificate is issued by a private CA, for example `/app/data/tls/enrollment-ca.crt`.
@@ -236,7 +236,7 @@ To generate an individual bundle from the command line instead:
 
 ```sh
 # New token for a profile that has none yet:
-docker compose exec -T portal node Generate-GatewayBootstrap.js lab https://enroll.example.com:18444 \
+docker compose exec -T portal node Generate-GatewayBootstrap.js lab https://enroll.example.com:8443 \
     /app/data/enrollments/lab-enroll.sh </dev/null
 ```
 
@@ -244,7 +244,7 @@ For a profile that already has a token, pass the current secret on standard inpu
 
 ```sh
 read -rs SECRET && printf '%s' "$SECRET" | docker compose exec -T portal node Generate-GatewayBootstrap.js \
-    lab https://enroll.example.com:18444 /app/data/enrollments/lab-enroll-2.sh; unset SECRET
+    lab https://enroll.example.com:8443 /app/data/enrollments/lab-enroll-2.sh; unset SECRET
 ```
 
 The bundle appears in **Enrollment → Bundle files**.
@@ -379,25 +379,26 @@ Store the backup encrypted and with the same access restrictions as the live fol
 
 ### Prebuilt image from a registry
 
-Build the portal image once, push it to your registry, and let portal servers pull it instead of building on every host. That makes installs and upgrades quick, repeatable and identical everywhere.
+Publish the portal image to a registry such as GitHub Container Registry (GHCR). Share `install-portal.py` and the image digest with your GitHub release.
 
-1. On a build machine with the project folder and `docker login` to your registry:
-
-   ```sh
-   sudo python3 install-portal.py --publish-image registry.example.com/gateway-access-portal:1.5.0
-   ```
-
-   It builds from the folder, pushes the tag and prints the digest-pinned reference, for example `registry.example.com/gateway-access-portal@sha256:…`.
-2. On each portal server (after `docker login` if the registry needs credentials):
+1. On a build machine, open the source checkout. Sign in to the registry with `sudo docker login ghcr.io` and replace `your-org` with your lowercase GitHub owner name. Publish the release image.
 
    ```sh
-   sudo python3 install-portal.py --image registry.example.com/gateway-access-portal@sha256:… --yes
+   sudo python3 install-portal.py --publish-image ghcr.io/your-org/gateway-access-portal:1.5.0
    ```
 
-   Use the digest rather than the tag so every server runs exactly the tested build. The reference is saved as `PORTAL_IMAGE` in `.env`, so later runs and `docker compose up -d` use it too. To upgrade, publish a new tag and run the installer with the new digest.
-3. To build from the folder again, run the installer with `--image local`.
+   The command builds from the checkout, pushes the tag and prints the digest-pinned image reference.
+2. On the portal server, save the release's `install-portal.py` in a dedicated install directory such as `/opt/gateway-access`. Sign in with `sudo docker login ghcr.io` if the package is private. From that directory, run the installer with the released image reference and your portal hostname.
 
-The portal servers still need the project folder for `install-portal.py`, `docker-compose.yml`, `proxy/`, `portal.env`, `data/`, `config/` and `certs/`. They don't need the source to build. Without registry access, transfer the image with `docker save` / `docker load` and use the same `--image` reference.
+   ```sh
+   sudo python3 install-portal.py --image 'ghcr.io/your-org/gateway-access-portal@sha256:…' \
+     --public-origin https://portal.example.com --yes
+   ```
+
+   The installer pulls the image and copies missing deployment files (`docker-compose.yml` and the nginx configuration for remote mode) into the install directory. It saves the selected digest as `PORTAL_IMAGE` in `.env` for later runs and `docker compose up -d`.
+3. To upgrade, use the new release's installer and image digest in the same directory. To build from source, use a source checkout and run the installer with `--image local`.
+
+Use an image built for the portal server's CPU architecture. The included HTTPS proxy also requires access to its container registry in remote mode.
 
 ### Gateway HTTPS certificates
 

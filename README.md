@@ -22,7 +22,7 @@ sudo systemctl enable --now docker
 
 ## Install
 
-Requirements: a Linux server with Docker Engine 24 or newer, the Compose plugin and Python 3.9+. Run as root from the project folder:
+Use a Linux server with Python 3.9+, the Compose plugin and Docker Engine 24 or newer with host networking. To install from source, run as root from the project folder.
 
 ```sh
 sudo python3 install-portal.py --dry-run   # preview
@@ -34,13 +34,20 @@ The installer:
 1. writes the non-secret settings to `portal.env` (and the Compose selections to `.env`);
 2. makes `data/` private to the container account (UID 10001) and prepares the read-only `config/` folder;
 3. in remote mode, enables the HTTPS proxy container (nginx on port 443) with a self-signed certificate in `certs/`;
-4. on the first run, sets up gateway enrollment: a private enrollment CA and listener certificate in `data/tls/`, the local SSH relay account `tunnel` with its sshd restrictions and tunnel-port firewall, and the enrollment settings in the portal;
+4. on the first run, sets up gateway enrollment on HTTPS port `8443` by default, creates its private CA and listener certificate in `data/tls/`, and configures the local SSH relay account `tunnel` with its sshd restrictions and tunnel-port firewall;
 5. builds the image, or pulls a prebuilt one (`--image registry.example.com/gateway-access-portal@sha256:…`), and starts the containers with `docker compose`;
 6. removes the old gateway browser-port redirect on an upgrade.
 
-Nothing secret ships with the project: keys, certificates, the database and the admin password are created on the target server. The installer needs `openssl`, `iptables` and, for the local relay, `openssh-server`.
+Nothing secret ships with the project: keys, certificates, the database and the admin password are created on the target server. The installer uses OpenSSL for TLS. The default local relay setup requires an OpenSSH server, systemd to reload `sshd`, and iptables for the tunnel firewall.
 
-To build once and install everywhere from a registry, publish with `sudo python3 install-portal.py --publish-image registry.example.com/gateway-access-portal:<version>` and install the servers with the printed `--image` digest ([docs/admin/admin-guide.md, section 8](docs/admin/admin-guide.md#prebuilt-image-from-a-registry)).
+For a GitHub release, download its `install-portal.py` into a dedicated installation directory. Run it there with the release's container image digest and your portal hostname.
+
+```sh
+sudo python3 install-portal.py --image 'ghcr.io/your-org/gateway-access-portal@sha256:…' \
+  --public-origin https://portal.example.com --yes
+```
+
+The installer pulls the image and creates missing Compose and nginx files. The source checkout is needed on the build machine to publish the image. [Publish or install from a registry](docs/admin/admin-guide.md#prebuilt-image-from-a-registry)
 
 See [docs/admin/admin-guide.md](docs/admin/admin-guide.md) for the full procedure, the relay, enrollment and the reverse proxy.
 
@@ -171,7 +178,7 @@ The reusable installer stores its files in `~/.gateway-access/automatic` and kee
 From the command line (inside the container):
 
 ```sh
-docker compose exec -T portal node Generate-GatewayBootstrap.js lab https://enroll.example.com:18444 \
+docker compose exec -T portal node Generate-GatewayBootstrap.js lab https://enroll.example.com:8443 \
     /app/data/enrollments/lab-enroll.sh </dev/null
 ```
 

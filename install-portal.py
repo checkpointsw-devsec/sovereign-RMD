@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Install or upgrade the Gateway Access portal as a Docker container on a Linux host.
 
-Run it as root from the project folder on the portal server:
+Run it as root from the installation folder on the portal server:
 
     sudo python3 install-portal.py                 # interactive
     sudo python3 install-portal.py --dry-run       # show what would happen, change nothing
     sudo python3 install-portal.py --public-origin https://portal.example.com --api-port 8081 --require-mfa --yes
-    sudo python3 install-portal.py --image registry.example.com/gateway-access-portal@sha256:...   # prebuilt image
+    sudo python3 install-portal.py --image registry.example.com/gateway-access-portal@sha256:...   # no checkout needed
     sudo python3 install-portal.py --publish-image registry.example.com/gateway-access-portal:1.5.0  # build once, push
 
 What it does (see docs/admin/admin-guide.md, section 2):
@@ -58,6 +58,7 @@ KEY_FILE = CERTS / 'portal.key'
 COMPOSE_ENV = PROJECT / '.env'
 PROXY_PROFILE_LINE = 'COMPOSE_PROFILES=proxy'
 LOCAL_IMAGE = 'gateway-access-portal:local'
+DEPLOYMENT_FILES = ('docker-compose.yml', 'proxy/nginx.conf', 'proxy/templates/portal.conf.template')
 # registry/path/name[:tag][@sha256:digest], lower case as Docker requires.
 IMAGE_PATTERN = re.compile(r'^[a-z0-9]+(?:[._-][a-z0-9]+)*(?::[0-9]{1,5})?(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)+'
                            r'(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[a-f0-9]{64})?$')
@@ -65,6 +66,7 @@ CONTAINER_UID = 10001  # Must match the Dockerfile and docker-compose.yml.
 CONTAINER_NAME = 'gateway-portal'
 PROXY_CONTAINER_NAME = 'gateway-portal-proxy'
 HTTPS_PORT = 443  # Must match proxy/templates/portal.conf.template.
+DEFAULT_ENROLLMENT_PORT = 8443
 # Enrollment TLS: a private CA (its certificate goes into every bundle) and the listener certificate it signs.
 TLS_DIR = DATA / 'tls'
 ENROLL_CA_CERT = TLS_DIR / 'enrollment-ca.crt'
@@ -264,17 +266,20 @@ def enrollment_host_path(filename):
                        'Update the listener certificate and IP under Enrollment → Settings in the portal.')
 
 
+def enrollment_database_path(previous):
+    return enrollment_host_path(previous.get('GATEWAY_DATA_DIR') or '/app/data') / 'portal.sqlite3'
+
+
 def current_enrollment_tls(previous):
     """Read the TLS references when reconfiguring an existing installation, including older portal images."""
-    data_directory = enrollment_host_path(previous.get('GATEWAY_DATA_DIR') or '/app/data')
-    database = (data_directory / 'portal.sqlite3').as_uri() + '?mode=ro'
+    database = enrollment_database_path(previous)
     try:
-        with closing(sqlite3.connect(database, uri=True)) as connection:
+        with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as connection:
             row = connection.execute('SELECT tls_cert_file, tls_key_file, enrollment_ca_file '
                                      'FROM enrollment_settings WHERE id = 1').fetchone()
     except sqlite3.Error as error:
         raise InstallError('Could not read the existing enrollment TLS settings. '
-                           'Check that the enrollment database is available in ' + str(data_directory) + '.') from error
+                           'Check that the enrollment database is available in ' + str(database.parent) + '.') from error
     if not row:
         raise InstallError('No existing enrollment TLS settings were found.')
     return dict(zip(('tlsCertFile', 'tlsKeyFile', 'enrollmentCaFile'), row))
@@ -289,15 +294,20 @@ def portal_node(arguments, payload=None):
     return result.stdout.strip()
 
 
-def enrollment_status():
-    """The portal's enrollment state ({"configured", "enrollmentPort", "portStart", "portEnd"}), or None when the
-    portal cannot be asked yet (first installation)."""
-    if not container_running(CONTAINER_NAME):
-        return None
+def enrollment_status(previous):
+    """Read the current listener port even when the portal is stopped during an upgrade."""
+    if container_running(CONTAINER_NAME):
+        try:
+            return json.loads(portal_node(['status']))
+        except (InstallError, ValueError):
+            pass
     try:
-        return json.loads(portal_node(['status']))
-    except (InstallError, ValueError):
-        return None
+        database = enrollment_database_path(previous)
+        with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as connection:
+            row = connection.execute('SELECT port FROM enrollment_settings WHERE id = 1').fetchone()
+    except (InstallError, sqlite3.Error):
+        return {}
+    return {'configured': True, 'enrollmentPort': row[0]} if row else {}
 
 
 def container_running(name):
@@ -366,7 +376,8 @@ def collect_enrollment(args, settings, interactive, previous):
     """Returns the enrollment plan, or None when enrollment is left as it is."""
     if args.enrollment is False:
         return None
-    configured = (enrollment_status() or {}).get('configured')
+    status = enrollment_status(previous) or {}
+    configured = status.get('configured')
     if configured and not args.reconfigure_enrollment:
         info('Gateway enrollment is already configured in the portal and is kept. Change it under Enrollment → Settings,')
         info('or rerun with --reconfigure-enrollment.')
@@ -385,11 +396,12 @@ def collect_enrollment(args, settings, interactive, previous):
                 int(previous.get('GATEWAY_ADDRESS_PORT') or 0)}
     if settings.get('PORTAL_PUBLIC_ORIGIN'):
         reserved.add(HTTPS_PORT)
+    default_port = status.get('enrollmentPort') or DEFAULT_ENROLLMENT_PORT
     while True:
-        enroll_port = args.enrollment_port or ask('Enrollment HTTPS port', 18444, port, interactive)
+        enroll_port = args.enrollment_port or ask('Enrollment HTTPS port', default_port, port, interactive)
         if enroll_port not in reserved:
             break
-        if not interactive:
+        if not interactive or args.enrollment_port:
             raise InstallError('Port ' + str(enroll_port) + ' is already used by the portal. Choose another enrollment port.')
         print('    port ' + str(enroll_port) + ' is already used by the portal (ports in use: ' +
               ', '.join(str(number) for number in sorted(reserved) if number) + ')')
@@ -927,16 +939,67 @@ def prepare_certificate(settings, dry_run, gateway_domain_requested=False):
          ', then run: docker compose restart proxy')
 
 
-def start(mode, image, dry_run):
+def prepare_deployment_files(image, dry_run):
+    """Restore missing Compose and nginx files from the same image the installer will run."""
+    missing = [name for name in DEPLOYMENT_FILES if not (PROJECT / name).is_file()]
+    if not missing:
+        return False
+    if image == 'local':
+        raise InstallError('Project files are missing: ' + ', '.join(missing) + '. Restore them or pass --image.')
+    for name in missing:
+        target = PROJECT / name
+        if target.exists() or target.is_symlink():
+            raise InstallError('Expected a deployment file at ' + str(target) + '.')
+
+    step('Preparing deployment files from ' + image)
+    if dry_run:
+        info('[dry-run] pull the image and create ' + ', '.join(missing))
+        return True
+    run(['docker', 'pull', '--', image], False)
+    container = run(['docker', 'create', '--pull', 'never', '--', image], False, quiet=True).stdout.strip()
+    try:
+        with tempfile.TemporaryDirectory(dir=PROJECT) as work:
+            staged = Path(work)
+            for name in missing:
+                candidate = staged / name
+                candidate.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    run(['docker', 'cp', container + ':/app/deploy/' + name, candidate], False, quiet=True)
+                except InstallError as error:
+                    raise InstallError('Could not extract ' + name + ' from ' + image + '. Use an image with '
+                                       'standalone installer support or copy the deployment files from its release.') from error
+                if candidate.is_symlink() or not candidate.is_file():
+                    raise InstallError('The deployment file ' + name + ' in ' + image + ' must be a regular file.')
+                candidate.chmod(0o644)
+            for name in missing:
+                target = PROJECT / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.link(staged / name, target)
+                except FileExistsError:
+                    if not target.is_file():
+                        raise InstallError('Expected a deployment file at ' + str(target) + '.')
+    finally:
+        cleanup = run(['docker', 'rm', '--volumes', container], False, check=False, quiet=True)
+        if cleanup.returncode:
+            info('Could not remove the temporary Docker container ' + container + '.')
+    return True
+
+
+def start(mode, image, dry_run, portal_image_pulled=False):
     if image == 'local':
         step('Building the image and starting the containers')
         run(['docker', 'compose', 'build', '--pull'], dry_run)
         if mode == 'remote':
             run(['docker', 'compose', 'pull', '--ignore-buildable', '--quiet'], dry_run)
-    else:
+    elif not portal_image_pulled:
         step('Pulling ' + image + ' and starting the containers')
         # Registry credentials come from "docker login" on this host.
         run(['docker', 'compose', 'pull', '--quiet'], dry_run)
+    else:
+        step('Starting the containers')
+        if mode == 'remote':
+            run(['docker', 'compose', 'pull', '--quiet', 'proxy'], dry_run)
     if mode != 'remote' and (dry_run or container_running(PROXY_CONTAINER_NAME)):
         run(['docker', 'compose', '--profile', 'proxy', 'rm', '--stop', '--force', 'proxy'], dry_run)
     run(['docker', 'compose', 'up', '-d', '--remove-orphans'] + ([] if image == 'local' else ['--no-build']), dry_run)
@@ -1006,7 +1069,8 @@ def parse_args():
     enrollment.add_argument('--reconfigure-enrollment', action='store_true',
                             help='overwrite enrollment settings that already exist in the portal')
     enrollment.add_argument('--enrollment-ip', type=ipv4_value, help='server IPv4 address gateways enroll at')
-    enrollment.add_argument('--enrollment-port', type=port, help='enrollment HTTPS port (default 18444)')
+    enrollment.add_argument('--enrollment-port', type=port,
+                            help='enrollment HTTPS port (first-install default ' + str(DEFAULT_ENROLLMENT_PORT) + ')')
     enrollment.add_argument('--tunnel-ports', type=port_range, help='gateway tunnel port range (default 20000-32000)')
     enrollment.add_argument('--global-enrollment', action=argparse.BooleanOptionalAction, default=None,
                             help='enable global reusable enrollment (default: yes)')
@@ -1023,8 +1087,8 @@ def parse_args():
                                  '(default: the sudo user)')
     images = parser.add_argument_group('portal image')
     images.add_argument('--image', type=image_value,
-                        help='install or upgrade from a prebuilt registry image (tag or @sha256 digest); "local" builds '
-                             'from this folder again. Kept in .env for later runs.')
+                        help='install or upgrade from a prebuilt registry image (tag or @sha256 digest), including '
+                             'deployment files on a fresh host. "local" builds from source. Kept in .env for later runs.')
     images.add_argument('--publish-image', type=image_value, metavar='IMAGE',
                         help='build the portal image from this folder, push it to the registry and print its digest; '
                              'installs nothing')
@@ -1043,6 +1107,8 @@ def main():
         raise InstallError('Run this as root (sudo) so it can set ownership of the data and config folders.')
     previous = read_settings()
     image = args.image or compose_env_value('PORTAL_IMAGE') or 'local'
+    if image == 'local' and not (PROJECT / 'Dockerfile').is_file():
+        raise InstallError('Local image builds need the project source. Copy it here or use --image with a published image.')
     mode, settings = collect(args, previous)
     proxy_settings = dict(settings)
     if mode == 'remote' and 'GATEWAY_PUBLIC_DOMAIN' not in settings:
@@ -1078,6 +1144,7 @@ def main():
     if plan and not args.dry_run and not container_running(CONTAINER_NAME) and port_in_use(plan['port'], plan['listen_ip']):
         raise InstallError('Port ' + str(plan['port']) + ' on ' + plan['listen_ip'] + ' is already used by another program.')
 
+    portal_image_pulled = prepare_deployment_files(image, args.dry_run)
     if mode == 'remote':
         prepare_certificate(proxy_settings, args.dry_run, bool(settings.get('GATEWAY_PUBLIC_DOMAIN')))
     if plan:
@@ -1090,7 +1157,7 @@ def main():
             if plan['firewall']:
                 install_firewall(plan, args.dry_run)
     prepare_folders(args.dry_run)
-    start(mode, image, args.dry_run)
+    start(mode, image, args.dry_run, portal_image_pulled)
     if args.dry_run:
         remove_browser_ports(True)
         step('Dry run complete. Nothing was changed.')
