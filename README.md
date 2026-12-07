@@ -390,7 +390,7 @@ The administrator pages are also available as JSON endpoints on the same loopbac
 
 - **Requests:** JSON bodies with `Content-Type: application/json` and no `Origin` header. Unknown fields return HTTP 400. Validation and conflicts match the portal pages, for example 409 for a port in use, the last enabled administrator or removing a gateway that is still registered.
 - **Access tags:** Send `"accessTags":["north","field"]` when creating or updating a viewer, saving an enrollment profile, or patching a gateway. Send an empty array to clear the tags.
-- **Updates:** `PATCH` changes only the fields you send. A `GET` response can be sent back unchanged; read-only fields such as `tokenSet` are ignored. `PUT` on a profile creates it (201) or replaces it (200).
+- **Updates:** `PATCH` changes only the fields you send. Send the editable fields for the endpoint and leave out read-only fields from `GET` responses. `PUT` on a profile creates it (201) or updates it (200).
 - **Secrets:** the relay password, webhook token (`webhook.token`) and SMTP password (`email.password`) are write-only. Responses show only `tokenSet` and `passwordSet`. Send `null` to remove a stored alert secret. A request that moves the webhook URL, or the SMTP host, port, security or user, must send the secret again (or `null`), so a stored secret is never sent to a new destination.
 - **Pages:** lists return 100 entries per page with `page` and `more`, starting at `?page=0`.
 - **Audit:** every change is in the **Audit log** with the token as the user (`api-token:<name>`). Label changes through the API are logged as `gateway_label_changed`.

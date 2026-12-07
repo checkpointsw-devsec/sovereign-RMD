@@ -22,11 +22,13 @@ If you lose your phone, ask a portal administrator to reset your two-step verifi
 
 The **Gateways** page lists 50 gateways per page. Search by label, gateway ID, host name or IP address.
 
+A **Viewer** can find and open a gateway when at least one of their access tags matches a tag on that gateway.
+
 | Button | What it does |
 | --- | --- |
 | **Open web UI** | Opens the gateway's web interface (for example the Gaia Portal) in a new tab. In remote mode it uses the gateway's dedicated HTTPS hostname. Sign in with the gateway's own credentials. |
 | **Open SSH** | Opens a terminal in the browser. Enter the gateway's Linux username and password. The portal checks the gateway's SSH host key automatically. |
-| Label | For administrators: opens **Manage gateway** with status, label, HTTPS certificate and unregister. Hover to see the gateway ID. |
+| Label | Administrators can open **Manage gateway** to edit the label and access tags, check status and the HTTPS certificate, or unregister the gateway. Hover over the label to see the gateway ID. |
 
 The badges in the **Status** column:
 
@@ -184,5 +186,5 @@ When you decommission the hardware, also stop and disable the service, then remo
 | **Open web UI** is unavailable after an upgrade | Open a fresh link from the portal. Ask an administrator to check the gateway's HTTPS hostname assignment if the portal still reports it unavailable. |
 | SSH says "credentials, or host key rejected" | Wrong Linux username or password. If the gateway's SSH host key changed (for example after a reinstall), it must be enrolled again. |
 | SSH shows **Disconnected** right after **Connect** | You may already have 10 terminals open (the per-user limit); close some. Otherwise check that the gateway shows **Connector online**. |
-| The gateway is not in the list | Search by ID, host name or IP. Unregistered gateways stay listed as **Unregistered** until an administrator removes them. |
+| The gateway is missing from the list | Search by ID, host name or IP. If it is still missing, ask an administrator to confirm it is registered and your account has access. |
 | The browser warns about the certificate | The portal uses a self-signed certificate until the administrators install their own. Check with them before accepting it. |
