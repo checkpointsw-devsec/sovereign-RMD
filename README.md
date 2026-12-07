@@ -318,7 +318,7 @@ The tunnel state is checked every 30 seconds from the host's listening sockets (
 
 ## Register gateways with the API
 
-Create a token in **Enrollment → API tokens** with the scopes it needs (`register`, `unregister`, `status`) and a validity of 30, 90 or 365 days. `GET /api/gateways/status` (scope `status`) returns every gateway's state, enrollment outcome, last lease, connector and tunnel status as JSON.
+Create a token in **Enrollment → API tokens** with the scopes it needs (`register`, `unregister`, `status`, or the management scopes in [Manage the portal with the API](#manage-the-portal-with-the-api)) and a validity of 30, 90 or 365 days. `GET /api/gateways/status` (scope `status`) returns every gateway's state, enrollment outcome, last lease, connector and tunnel status as JSON.
 
 - The token (`gwa_…`) is shown once; the portal stores only its digest and records its last use.
 - Keep tokens in your vault (HashiCorp Vault or Azure Key Vault) and load them into the shell session only for the run. Never write them to files.
@@ -367,6 +367,41 @@ Manual registration of a gateway with its own key:
    ```
 
    For a permanent service, run that command with `--once` from systemd under the account that owns the key.
+
+## Manage the portal with the API
+
+The administrator pages are also available as JSON endpoints on the same loopback API (`http://localhost:8081`). Each area has its own token scope. Choose them in **Enrollment → API tokens** like the provisioning scopes.
+
+| Scope | Endpoints |
+| --- | --- |
+| `gateways` | `GET /api/gateways` (`?q=` search, `?page=`), `GET`/`PATCH /api/gateways/{id}` (`{"label":"…"}`), `POST /api/gateways/{id}/remove` (unregistered gateways only), `POST /api/gateways/{id}/cleanup` (older registrations of the device) |
+| `unregister` | `DELETE /api/gateways/{id}` |
+| `profiles` | `GET /api/enrollment/profiles` (`?page=`), `GET`/`PUT`/`DELETE /api/enrollment/profiles/{id}` |
+| `enrollment` | `GET`/`PATCH /api/enrollment/settings`, `POST /api/enrollment/automatic/revoke` |
+| `alerts` | `GET`/`PATCH /api/alerts`, `POST /api/alerts/test` |
+| `audit` | `GET /api/audit` (`?actor=`, `?gateway=`, `?event=` prefix, `?page=`) |
+| `tokens` | `GET`/`POST /api/tokens` (`{"name":"…","scopes":["…"],"validityDays":30}`), `DELETE /api/tokens/{id}` |
+| `users` | `GET`/`POST /api/users` (`{"username":"…","password":"…","role":"operator"}`), `PATCH`/`DELETE /api/users/{username}` (`{"role":"admin","enabled":false}`), `PUT /api/users/{username}/password` (`{"password":"…"}`), `DELETE /api/users/{username}/mfa`, `DELETE /api/users/{username}/sessions` |
+
+- **Requests:** JSON bodies with `Content-Type: application/json` and no `Origin` header. Unknown fields return HTTP 400. Validation and conflicts match the portal pages, for example 409 for a port in use, the last enabled administrator or removing a gateway that is still registered.
+- **Updates:** `PATCH` changes only the fields you send. A `GET` response can be sent back unchanged; read-only fields such as `tokenSet` are ignored. `PUT` on a profile creates it (201) or replaces it (200).
+- **Secrets:** the relay password, webhook token (`webhook.token`) and SMTP password (`email.password`) are write-only. Responses show only `tokenSet` and `passwordSet`. Send `null` to remove a stored alert secret. A request that moves the webhook URL, or the SMTP host, port, security or user, must send the secret again (or `null`), so a stored secret is never sent to a new destination.
+- **Pages:** lists return 100 entries per page with `page` and `more`, starting at `?page=0`.
+- **Audit:** every change is in the **Audit log** with the token as the user (`api-token:<name>`). Label changes through the API are logged as `gateway_label_changed`.
+- **Privilege:** a `tokens` token only creates tokens with a subset of its own scopes that expire no later than itself. The `users` scope can create administrators, so treat it like an administrator account.
+- **Restart:** enrollment listener and relay changes apply after a portal restart, as on the settings page.
+- **Not in the API:** enrollment tokens, bundle files, HTTPS certificate trust, and your own account and two-step settings.
+
+`GET /api/gateways/status` takes precedence over the details route, so a gateway with the ID `status` is read from the list.
+
+```sh
+read -rs GATEWAY_API_TOKEN && export GATEWAY_API_TOKEN
+api() { curl --fail-with-body -sS -H "Authorization: Bearer $GATEWAY_API_TOKEN" -H 'Content-Type: application/json' "$@"; }
+api -X PATCH --data '{"label":"Lab North"}' http://localhost:8081/api/gateways/lab
+api -X PATCH --data '{"tunnelDownMinutes":5,"webhook":{"url":"https://hooks.example.com/ga","events":"tunnel"}}' \
+    http://localhost:8081/api/alerts
+api 'http://localhost:8081/api/audit?event=portal_login_failed' | jq '.entries[] | {at, actor, source}'
+```
 
 ## Private gateway IP mapping
 

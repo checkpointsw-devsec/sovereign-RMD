@@ -316,9 +316,10 @@ In remote mode the portal refuses provisioning API calls that arrive through the
 
 Create tokens in **Enrollment → API tokens**:
 
-- Give each token a name, only the scopes it needs (`register`, `unregister` and/or `status`) and a validity period.
+- Give each token a name, only the scopes it needs (`register`, `unregister` and/or `status` for provisioning; `gateways`, `profiles`, `enrollment`, `alerts`, `audit`, `tokens` and/or `users` for managing the portal) and a validity period.
 - The token is shown once. Store it in the team vault (HashiCorp Vault or Azure Key Vault), not in a file.
 - Revoke unused tokens.
+- Treat a token with the `users` scope like an administrator account: it can create administrators. A `tokens` token can only create tokens with its own scopes or fewer, valid no longer than itself.
 
 Example, with the token read from the vault into the shell session only:
 
@@ -328,7 +329,12 @@ curl --fail -H "Authorization: Bearer $GATEWAY_API_TOKEN" -H 'Content-Type: appl
      --data @new-gateway.json http://localhost:8081/api/gateways
 curl --fail -X DELETE -H "Authorization: Bearer $GATEWAY_API_TOKEN" http://localhost:8081/api/gateways/lab
 curl --fail -H "Authorization: Bearer $GATEWAY_API_TOKEN" http://localhost:8081/api/gateways/status   # scope status
+curl --fail -X PATCH -H "Authorization: Bearer $GATEWAY_API_TOKEN" -H 'Content-Type: application/json' \
+     --data '{"label":"Lab North"}' http://localhost:8081/api/gateways/lab                          # scope gateways
+curl --fail -H "Authorization: Bearer $GATEWAY_API_TOKEN" 'http://localhost:8081/api/audit?event=portal_login' # scope audit
 ```
+
+Every page under **Enrollment** (profiles, settings, the global bundle revocation, API tokens), **Users**, **Alerts**, **Audit log** and **Manage gateway** (label, remove, clean up) has a matching endpoint. See the endpoint list in the project [README](../../README.md#manage-the-portal-with-the-api). API changes appear in the **Audit log** with the token name as the user.
 
 ### Gateway status
 

@@ -751,6 +751,172 @@ test('the gateway table offers cleanup of older registrations and removal of unr
     }
 });
 
+test('the management API covers the administrator pages with scoped tokens and audits every change', { timeout: 30000 }, async t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-management-api-test-'));
+    let child;
+    t.after(async () => {
+        if (child && child.exitCode === null) {
+            const exited = once(child, 'exit');
+            child.kill();
+            await exited;
+        }
+        fs.rmSync(directory, { recursive: true, force: true });
+    });
+    const ports = [];
+    for (let index = 0; index < 2; index++) {
+        const probe = net.createServer();
+        ports.push(await listen(probe));
+        await new Promise(resolve => probe.close(resolve));
+    }
+    const [port, apiPort] = ports;
+    const hostKey = path.join(directory, 'relay.pub');
+    fs.copyFileSync(require.resolve('ssh2/test/fixtures/keyParser/openssh_new_ed25519.pub'), hostKey);
+    const seed = openDatabase(directory);
+    await saveSettings(seed, {
+        listenHost: '127.0.0.1', port: 18443, tlsCertFile: cert, tlsKeyFile: key,
+        relay: { platform: 'Linux', target: 'tunnel@localhost', password: 'test-password', hostPublicKeyFile: hostKey }
+    });
+    const registry = new GatewayRegistry(seed.db);
+    registry.initialize(path.join(directory, 'missing.json'), () => {});
+    for (const [id, base] of [['lab', 22000], ['branch', 22003]]) {
+        registry.add({ id, name: id + ' gateway', webHost: 'localhost', webPort: 443, browserPort: base, webTunnelPort: base + 1,
+            sshTunnelPort: base + 2, sshFingerprint: 'SHA256:' + 'D'.repeat(43) });
+    }
+    const tokens = new ApiTokens(seed.db);
+    const managementScopes = ['unregister', 'gateways', 'profiles', 'enrollment', 'alerts', 'audit', 'tokens', 'users'];
+    const manager = tokens.create('manager', managementScopes, 'admin', 30).secret;
+    const statusOnly = tokens.create('monitor', ['status'], 'admin', 30).secret;
+    seed.db.close();
+    child = spawn(process.execPath, [path.join(root, 'server.js')], {
+        cwd: directory, env: {
+            ...process.env, GATEWAY_DATA_DIR: directory, GATEWAYS_FILE: path.join(directory, 'missing.json'),
+            PORTAL_PORT: String(port), GATEWAY_ADDRESS_PORT: '', GATEWAY_ENROLLMENT_DISABLED: 'true', GATEWAY_API_PORT: String(apiPort),
+            GATEWAY_REGISTRATION_TOKEN: '', PORTAL_PUBLIC_ORIGIN: portalOrigin, GATEWAY_PUBLIC_DOMAIN: '', GATEWAY_PUBLIC_HOSTS_FILE: ''
+        }, stdio: ['ignore', 'pipe', 'pipe']
+    });
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    const api = async (method, url, body, bearer = manager, headers = {}) => {
+        const response = await request(apiPort, 'localhost:' + apiPort, url, {
+            method, body: body === undefined ? undefined : JSON.stringify(body),
+            headers: { Authorization: 'Bearer ' + bearer, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers }
+        });
+        return { ...response, json: response.body ? JSON.parse(response.body) : undefined };
+    };
+    for (let attempt = 0; ; attempt++) {
+        if (child.exitCode !== null || attempt > 200) throw new Error('Management API fixture failed to start: ' + stderr);
+        try {
+            if ((await api('GET', '/api/gateways')).status === 200) break;
+        } catch (error) {
+            if (error.code !== 'ECONNREFUSED') throw error;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+    }
+
+    // Each area needs its own scope, and browsers or form posts are refused.
+    for (const url of ['/api/gateways', '/api/enrollment/profiles', '/api/enrollment/settings', '/api/alerts', '/api/audit', '/api/tokens', '/api/users']) {
+        assert.equal((await api('GET', url, undefined, statusOnly)).status, 401, url);
+    }
+    assert.equal((await api('GET', '/api/gateways/status', undefined, statusOnly)).status, 200);
+    assert.equal((await api('PATCH', '/api/gateways/lab', { label: 'Lab' }, manager, { Origin: portalOrigin })).status, 400);
+    const wrongMethod = await api('PUT', '/api/gateways/lab', { label: 'Lab' });
+    assert.equal(wrongMethod.status, 405);
+    assert.equal(wrongMethod.headers.allow, 'GET, PATCH, DELETE');
+
+    // Gateways: list, search, details, label, unregister and removal.
+    const listed = await api('GET', '/api/gateways?q=bran');
+    assert.deepEqual(listed.json.gateways.map(gateway => gateway.id), ['branch']);
+    assert.equal(listed.json.total, 1);
+    assert.equal((await api('PATCH', '/api/gateways/lab', { label: 'Lab North', name: 'x' })).status, 400);
+    const labelled = await api('PATCH', '/api/gateways/lab', { label: 'Lab North' });
+    assert.equal(labelled.status, 200, labelled.body);
+    assert.equal(labelled.json.label, 'Lab North');
+    assert.equal(labelled.json.name, 'lab gateway');
+    assert.equal((await api('POST', '/api/gateways/lab/remove')).status, 409, 'removal needs an unregistered gateway');
+    assert.equal((await api('DELETE', '/api/gateways/lab')).status, 204);
+    assert.equal((await api('GET', '/api/gateways/lab')).json.state, 'unregistered');
+    assert.equal((await api('POST', '/api/gateways/lab/remove')).status, 204);
+    assert.equal((await api('GET', '/api/gateways/lab')).status, 404);
+
+    // Enrollment profiles: create, update, conflict, delete.
+    const profile = { name: 'Depot', webHost: 'Depot.Example.com', webPort: 443, browserPort: 23000, webTunnelPort: 23001,
+        sshTunnelPort: 23002, reportRelayPort: 18082 };
+    const createdProfile = await api('PUT', '/api/enrollment/profiles/depot', profile);
+    assert.equal(createdProfile.status, 201, createdProfile.body);
+    assert.equal(createdProfile.json.webHost, 'depot.example.com');
+    assert.equal((await api('PUT', '/api/enrollment/profiles/depot', { ...profile, name: 'Depot 2' })).json.name, 'Depot 2');
+    assert.equal((await api('PUT', '/api/enrollment/profiles/other', { ...profile, webTunnelPort: 22004 })).status, 409);
+    assert.equal((await api('PUT', '/api/enrollment/profiles/other', { ...profile, browserPort: '23010' })).status, 400);
+    assert.deepEqual((await api('GET', '/api/enrollment/profiles')).json.profiles.map(entry => entry.id), ['depot']);
+    assert.equal((await api('POST', '/api/gateways/depot/remove')).status, 404, 'profiles are deleted with the profiles scope');
+    assert.equal((await api('DELETE', '/api/enrollment/profiles/depot')).status, 204);
+
+    // Enrollment settings: partial update keeps the saved listener and relay settings.
+    const enrollmentSettings = await api('GET', '/api/enrollment/settings');
+    assert.equal(enrollmentSettings.json.port, 18443);
+    assert.equal(enrollmentSettings.json.relay.password, undefined);
+    const automatic = await api('PATCH', '/api/enrollment/settings',
+        { automatic: { enabled: true, interfaceName: 'Mgmt', portStart: 30000, portEnd: 30100 } });
+    assert.equal(automatic.status, 200, automatic.body);
+    assert.equal(automatic.json.automatic.enabled, true);
+    assert.equal(automatic.json.automatic.interfaceName, 'Mgmt');
+    assert.equal(automatic.json.tlsCertFile, cert);
+    assert.equal((await api('PATCH', '/api/enrollment/settings', { port: port })).status, 400, 'the portal port is refused');
+    assert.equal((await api('POST', '/api/enrollment/automatic/revoke')).status, 204);
+
+    // Alerts: secrets are write-only and can be cleared with null.
+    const alertUpdate = await api('PATCH', '/api/alerts', { tunnelDownMinutes: 5,
+        webhook: { url: 'https://hooks.example.com/gateway', events: 'tunnel', token: 'webhook-secret-value' } });
+    assert.equal(alertUpdate.status, 200, alertUpdate.body);
+    assert.equal(alertUpdate.json.tunnelDownMinutes, 5);
+    assert.equal(alertUpdate.json.webhook.tokenSet, true);
+    assert.doesNotMatch(alertUpdate.body, /webhook-secret-value/);
+    assert.equal((await api('PATCH', '/api/alerts', { syslog: { protocol: 'smoke-signal' } })).status, 400);
+    assert.equal((await api('PATCH', '/api/alerts', { webhook: { url: 'https://collector.example.net/' } })).status, 400,
+        'a stored token is never sent to a new webhook URL');
+    const cleared = await api('PATCH', '/api/alerts', { webhook: { token: null } });
+    assert.equal(cleared.json.webhook.tokenSet, false);
+    assert.equal(cleared.json.webhook.url, 'https://hooks.example.com/gateway');
+
+    // Tokens: a token cannot grant scopes it lacks or outlive itself.
+    assert.equal((await api('POST', '/api/tokens', { name: 'escalate', scopes: ['register'], validityDays: 7 })).status, 403);
+    assert.equal((await api('POST', '/api/tokens', { name: 'long', scopes: ['audit'], validityDays: 90 })).status, 403);
+    const delegated = await api('POST', '/api/tokens', { name: 'auditor', scopes: ['audit'], validityDays: 7 });
+    assert.equal(delegated.status, 201, delegated.body);
+    assert.match(delegated.json.token, /^gwa_[0-9a-f]{64}$/);
+    assert.equal(delegated.json.createdBy, 'api-token:manager');
+    assert.equal((await api('GET', '/api/audit', undefined, delegated.json.token)).status, 200);
+    assert.doesNotMatch((await api('GET', '/api/tokens')).body, /gwa_/);
+    assert.equal((await api('DELETE', '/api/tokens/' + delegated.json.id)).status, 204);
+    assert.equal((await api('GET', '/api/audit', undefined, delegated.json.token)).status, 401);
+
+    // Users: created users can sign in; the last enabled administrator is protected.
+    const createdUser = await api('POST', '/api/users', { username: 'Alice', password: 'alice-password-1', role: 'admin' });
+    assert.equal(createdUser.status, 201, createdUser.body);
+    assert.deepEqual(createdUser.json, { username: 'alice', role: 'admin', enabled: true, mfa: false });
+    assert.equal((await api('PATCH', '/api/users/alice', { enabled: false })).status, 409);
+    assert.equal((await api('POST', '/api/users', { username: 'bob', password: 'bob-password-12', role: 'operator' })).status, 201);
+    assert.equal((await api('PATCH', '/api/users/bob', { role: 'admin' })).json.role, 'admin');
+    assert.equal((await api('PATCH', '/api/users/bob', { enabled: false })).json.enabled, false);
+    assert.equal((await api('PUT', '/api/users/alice/password', { password: 'short' })).status, 400);
+    assert.equal((await api('PUT', '/api/users/alice/password', { password: 'alice-password-2' })).status, 204);
+    assert.equal((await api('DELETE', '/api/users/alice/sessions')).status, 204);
+    const login = await request(port, portalHost, '/login', { method: 'POST', headers: { Origin: portalOrigin },
+        body: new URLSearchParams({ username: 'alice', password: 'alice-password-2' }).toString() });
+    assert.equal(login.status, 303);
+    assert.equal((await api('DELETE', '/api/users/bob')).status, 204);
+    assert.deepEqual((await api('GET', '/api/users')).json.users.map(user => user.username), ['alice']);
+
+    // Every change is in the audit log with the token as actor.
+    const entries = (await api('GET', '/api/audit?actor=api-token:manager')).json.entries.map(entry => entry.event);
+    for (const event of ['gateway_label_changed', 'gateway_unregistered', 'gateway_removed', 'enrollment_profile_saved',
+        'enrollment_profile_deleted', 'enrollment_settings_changed', 'automatic_enrollment_bundle_revoked', 'alert_settings_changed',
+        'api_token_created', 'api_token_revoked', 'portal_user_create', 'portal_user_role', 'portal_user_disable',
+        'portal_user_reset', 'portal_user_signout', 'portal_user_delete']) {
+        assert.ok(entries.includes(event), event);
+    }
+});
+
 test('remote portal handles 10,000 registrations and 100 parallel SSH and HTTPS sessions', { timeout: 120000 }, async t => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-access-test-'));
     const registry = path.join(directory, 'gateways.json');
