@@ -280,7 +280,8 @@ test('administrators configure automatic identities and save reusable bundles in
     const updatedSettings = await request(port, 'localhost:' + port, '/enrollment-settings', { headers: { Cookie: cookie } });
     assert.match(updatedSettings.body, /name="allowGlobalReenrollment" value="yes" checked/);
     const bundlePage = await post('/automatic-enrollment', {
-        secret: 'a'.repeat(64), filename: 'fleet-enroll.sh', origin: 'https://localhost:' + enrollmentPort, confirm: 'yes'
+        secret: 'a'.repeat(64), filename: 'fleet-enroll.sh', origin: 'https://localhost:' + enrollmentPort,
+        confirm: 'yes', accessTags: 'field, north, field'
     }, cookie);
     assert.equal(bundlePage.status, 200, bundlePage.body);
     const bundle = path.join(directory, 'enrollments', 'fleet-enroll.sh');
@@ -290,6 +291,13 @@ test('administrators configure automatic identities and save reusable bundles in
     const content = fs.readFileSync(bundle, 'utf8');
     assert.ok(content.includes("bootstrap_identity_mode='interface-mac'"));
     assert.ok(content.includes("bootstrap_interface='Mgmt'"));
+    const savedStore = openDatabase(directory);
+    try {
+        const bundleSettings = savedStore.db.prepare('SELECT access_tags FROM automatic_enrollment WHERE id = 1').get();
+        assert.deepEqual(JSON.parse(bundleSettings.access_tags), ['field', 'north']);
+    } finally {
+        savedStore.db.close();
+    }
 });
 
 test('revoked gateway restoration requires device proof and successful relay updates', { timeout: 30000 }, async t => {
@@ -341,7 +349,8 @@ test('revoked gateway restoration requires device proof and successful relay upd
     registryStore.add({ id: legacyId, name: 'Legacy lab', webHost: 'localhost', webPort: 443,
         browserPort: legacyBrowserPort, webTunnelPort: legacyWebPort, sshTunnelPort: legacySshPort,
         sshFingerprint: 'SHA256:' + 'D'.repeat(43), relayBinding: {}, revoked: false });
-    store.db.prepare('UPDATE automatic_enrollment SET token_hash = ? WHERE id = 1').run(digest(globalSecret));
+    store.db.prepare('UPDATE automatic_enrollment SET token_hash = ?, access_tags = ? WHERE id = 1')
+        .run(digest(globalSecret), JSON.stringify(['field', 'north']));
     const failRelay = path.join(directory, 'fail-relay');
     const bootstrap = `
         const fs = require('node:fs');
@@ -414,6 +423,7 @@ test('revoked gateway restoration requires device proof and successful relay upd
     const id = initial.body.split('\n')[1];
     const record = () => store.db.prepare('SELECT * FROM gateways WHERE id = ?').get(id);
     const browserPort = record().browser_port;
+    assert.deepEqual(JSON.parse(record().access_tags), ['field', 'north']);
     const setup = await request(port, 'localhost:' + port, '/setup', {
         method: 'POST', headers: { Origin: 'http://localhost:' + port },
         body: new URLSearchParams({
@@ -485,6 +495,7 @@ test('revoked gateway restoration requires device proof and successful relay upd
         return JSON.parse(response.body);
     };
     const publicAddresses = await inventory();
+    assert.deepEqual(publicAddresses.accessTags, ['field', 'north']);
     assert.equal(publicAddresses.publicIpv4ObservedAt, new Date(observedIpv4).toISOString());
     assert.equal(publicAddresses.publicIpv4Current, true);
     assert.equal(publicAddresses.publicIpv6ObservedAt, new Date(observedIpv6).toISOString());
@@ -538,9 +549,11 @@ test('revoked gateway restoration requires device proof and successful relay upd
     store.db.prepare('UPDATE automatic_enrollment SET allow_reenrollment = 0 WHERE id = 1').run();
     assert.equal((await enroll('/automatic', globalSecret, renewed)).status, 410);
     const currentGlobal = 'd'.repeat(64);
-    store.db.prepare('UPDATE automatic_enrollment SET allow_reenrollment = 1, token_hash = ? WHERE id = 1').run(digest(currentGlobal));
+    store.db.prepare('UPDATE automatic_enrollment SET allow_reenrollment = 1, token_hash = ?, access_tags = ? WHERE id = 1')
+        .run(digest(currentGlobal), JSON.stringify(['replacement']));
     assert.equal((await enroll('/automatic', globalSecret, renewed)).status, 401);
     assert.equal((await enroll('/automatic', currentGlobal, renewed)).status, 200);
+    assert.deepEqual(JSON.parse(record().access_tags), ['field', 'north']);
 });
 
 test('a gateway that lost its key re-enrolls under its ID, and status and alerts report it', { timeout: 30000 }, async t => {
@@ -954,10 +967,13 @@ test('the management API covers the administrator pages with scoped tokens and a
     assert.deepEqual(listed.json.gateways.map(gateway => gateway.id), ['branch']);
     assert.equal(listed.json.total, 1);
     assert.equal((await api('PATCH', '/api/gateways/lab', { label: 'Lab North', name: 'x' })).status, 400);
-    const labelled = await api('PATCH', '/api/gateways/lab', { label: 'Lab North' });
+    const labelled = await api('PATCH', '/api/gateways/lab', { label: 'Lab North', accessTags: ['north', 'lab'] });
     assert.equal(labelled.status, 200, labelled.body);
     assert.equal(labelled.json.label, 'Lab North');
     assert.equal(labelled.json.name, 'lab gateway');
+    assert.deepEqual(labelled.json.accessTags, ['north', 'lab']);
+    assert.equal((await api('PATCH', '/api/gateways/lab', { label: 'Ignored', accessTags: 'north' })).status, 400);
+    assert.equal((await api('GET', '/api/gateways/lab')).json.label, 'Lab North');
     assert.equal((await api('POST', '/api/gateways/lab/remove')).status, 409, 'removal needs an unregistered gateway');
     assert.equal((await api('DELETE', '/api/gateways/LAB')).status, 204);
     assert.equal((await api('GET', '/api/gateways/lab')).json.state, 'unregistered');
@@ -967,10 +983,13 @@ test('the management API covers the administrator pages with scoped tokens and a
     // Enrollment profiles: create, update, conflict, delete.
     const profile = { name: 'Depot', webHost: 'Depot.Example.com', webPort: 443, browserPort: 23000, webTunnelPort: 23001,
         sshTunnelPort: 23002, reportRelayPort: 18082 };
-    const createdProfile = await api('PUT', '/api/enrollment/profiles/depot', profile);
+    const createdProfile = await api('PUT', '/api/enrollment/profiles/depot', { ...profile, accessTags: ['depot', 'field'] });
     assert.equal(createdProfile.status, 201, createdProfile.body);
     assert.equal(createdProfile.json.webHost, 'depot.example.com');
-    assert.equal((await api('PUT', '/api/enrollment/profiles/depot', { ...profile, name: 'Depot 2' })).json.name, 'Depot 2');
+    assert.deepEqual(createdProfile.json.accessTags, ['depot', 'field']);
+    const updatedProfile = await api('PUT', '/api/enrollment/profiles/depot', { ...profile, name: 'Depot 2' });
+    assert.equal(updatedProfile.json.name, 'Depot 2');
+    assert.deepEqual(updatedProfile.json.accessTags, ['depot', 'field']);
     const caseConflict = await api('PUT', '/api/enrollment/profiles/DEPOT', { ...profile, browserPort: 23003,
         webTunnelPort: 23004, sshTunnelPort: 23005 });
     assert.equal(caseConflict.status, 409);
@@ -1023,9 +1042,12 @@ test('the management API covers the administrator pages with scoped tokens and a
     // Users: created users can sign in; the last enabled administrator is protected.
     const createdUser = await api('POST', '/api/users', { username: 'Alice', password: 'alice-password-1', role: 'admin' });
     assert.equal(createdUser.status, 201, createdUser.body);
-    assert.deepEqual(createdUser.json, { username: 'alice', role: 'admin', enabled: true, mfa: false });
+    assert.deepEqual(createdUser.json, { username: 'alice', role: 'admin', enabled: true, mfa: false, accessTags: [] });
     assert.equal((await api('PATCH', '/api/users/alice', { enabled: false })).status, 409);
     assert.equal((await api('POST', '/api/users', { username: 'bob', password: 'bob-password-12', role: 'operator' })).status, 201);
+    const viewer = await api('PATCH', '/api/users/bob', { role: 'viewer', accessTags: ['north', 'depot'] });
+    assert.equal(viewer.json.role, 'viewer');
+    assert.deepEqual(viewer.json.accessTags, ['north', 'depot']);
     assert.equal((await api('PATCH', '/api/users/bob', { role: 'admin' })).json.role, 'admin');
     assert.equal((await api('PATCH', '/api/users/bob', { enabled: false })).json.enabled, false);
     assert.equal((await api('PUT', '/api/users/alice/password', { password: 'short' })).status, 400);
@@ -1039,9 +1061,9 @@ test('the management API covers the administrator pages with scoped tokens and a
 
     // Every change is in the audit log with the token as actor.
     const entries = (await api('GET', '/api/audit?actor=api-token:manager')).json.entries.map(entry => entry.event);
-    for (const event of ['gateway_label_changed', 'gateway_unregistered', 'gateway_removed', 'enrollment_profile_saved',
+    for (const event of ['gateway_label_changed', 'gateway_access_tags_changed', 'gateway_unregistered', 'gateway_removed', 'enrollment_profile_saved',
         'enrollment_profile_deleted', 'enrollment_settings_changed', 'automatic_enrollment_bundle_revoked', 'alert_settings_changed',
-        'api_token_created', 'api_token_revoked', 'portal_user_create', 'portal_user_role', 'portal_user_disable',
+        'api_token_created', 'api_token_revoked', 'portal_user_create', 'portal_user_role', 'portal_user_access_tags', 'portal_user_disable',
         'portal_user_reset', 'portal_user_signout', 'portal_user_delete']) {
         assert.ok(entries.includes(event), event);
     }

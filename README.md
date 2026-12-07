@@ -389,6 +389,7 @@ The administrator pages are also available as JSON endpoints on the same loopbac
 | `users` | `GET`/`POST /api/users` (`{"username":"…","password":"…","role":"operator"}`), `PATCH`/`DELETE /api/users/{username}` (`{"role":"admin","enabled":false}`), `PUT /api/users/{username}/password` (`{"password":"…"}`), `DELETE /api/users/{username}/mfa`, `DELETE /api/users/{username}/sessions` |
 
 - **Requests:** JSON bodies with `Content-Type: application/json` and no `Origin` header. Unknown fields return HTTP 400. Validation and conflicts match the portal pages, for example 409 for a port in use, the last enabled administrator or removing a gateway that is still registered.
+- **Access tags:** Send `"accessTags":["north","field"]` when creating or updating a viewer, saving an enrollment profile, or patching a gateway. Send an empty array to clear the tags.
 - **Updates:** `PATCH` changes only the fields you send. A `GET` response can be sent back unchanged; read-only fields such as `tokenSet` are ignored. `PUT` on a profile creates it (201) or replaces it (200).
 - **Secrets:** the relay password, webhook token (`webhook.token`) and SMTP password (`email.password`) are write-only. Responses show only `tokenSet` and `passwordSet`. Send `null` to remove a stored alert secret. A request that moves the webhook URL, or the SMTP host, port, security or user, must send the secret again (or `null`), so a stored secret is never sent to a new destination.
 - **Pages:** lists return 100 entries per page with `page` and `more`, starting at `?page=0`.
@@ -454,6 +455,12 @@ sudo systemctl daemon-reload && sudo systemctl enable --now gateway-connector.se
 - **Testing recovery:** reboot the gateway, interrupt its network and restart the relay sshd in a lab. Then check both services through the portal.
 
 ## Security model and hardening
+
+### Viewer access tags
+
+Use the **Viewer** role to grant access to selected gateways. In **Users → Manage**, assign the viewer one or more access tags. Set tags on the rollout bundle or individual enrollment profile before registration, or edit the tags on a registered gateway under **Viewer access**.
+
+A viewer can list and open a gateway’s web UI and SSH terminal when at least one tag matches exactly, including case. Untagged gateways are hidden from viewers. Existing Operator and Administrator accounts retain access to all available gateways. [Administrator guide](docs/admin/admin-guide.md#7-users-roles-and-access)
 
 ### Two-step verification
 

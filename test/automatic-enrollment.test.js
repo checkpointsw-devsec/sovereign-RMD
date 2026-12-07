@@ -122,11 +122,16 @@ test('automatic registration persists unique IDs, separate device credentials an
     const store = database(t);
     const first = device('first');
     const second = device('second');
+    const setPackage = store.db.prepare('UPDATE automatic_enrollment SET token_hash = ?, access_tags = ? WHERE id = 1');
+    setPackage.run(hash('global-first'), JSON.stringify(['Branch A', 'Production']));
     const profile = reserveAutomaticGateway(store.db, first, [18444, 20000, 20001]);
+    assert.deepEqual(profileSettings(profile).accessTags, ['Branch A', 'Production']);
     assert.equal(profile.id, 'gw7fcbf460');
     assert.equal(profile.name, profile.id);
     assert.equal(profile.browser_port, 20002);
+    setPackage.run(hash('global-second'), JSON.stringify(['Branch B']));
     const collision = reserveAutomaticGateway(store.db, second, [18444, 20000, 20001]);
+    assert.deepEqual(profileSettings(collision).accessTags, ['Branch B']);
     assert.match(collision.id, /^gw7fcbf460-[a-f0-9]{8}$/);
     assert.equal(new Set([profile, collision].flatMap(row => [row.browser_port, row.web_tunnel_port, row.ssh_tunnel_port])).size, 6);
     assert.notEqual(profile.token_hash, collision.token_hash);

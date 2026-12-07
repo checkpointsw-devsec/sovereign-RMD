@@ -308,9 +308,13 @@ In remote mode the portal refuses provisioning API calls that arrive through the
 | Role | Can do |
 | --- | --- |
 | **Administrator** | Everything: enrollment, users, API tokens, certificates, unregistering gateways, audit log |
-| **Operator** | Open gateway web UIs and SSH terminals |
+| **Operator** | Open web UIs and SSH terminals for all available gateways |
+| **Viewer** | List and open gateways that share at least one of the viewer’s access tags |
 
-- Create accounts in **Users → Add user**. Give the deployment team the **Operator** role; keep administrators to a small group.
+- Create accounts in **Users → Add user**. Choose **Viewer** for users who need access to selected gateways, then enter their access tags. To change tags later, open **Users → Manage → Access tags**.
+- Set one or more **Access tags** when saving a global rollout bundle in **Enrollment → Global bundle**. For an individual bundle, set the tags in its gateway profile. New gateways inherit those tags at registration.
+- For a registered gateway, open its label on **Gateways** and edit **Viewer access**. These tags control access immediately and are kept when the same gateway re-enrolls.
+- Separate tags with commas and use the same spelling and case on the viewer account and the gateway or bundle. A viewer with zero matching tags has no access to that gateway.
 - Set `PORTAL_REQUIRE_MFA=true` (the installer default) so every user must set up two-step verification at first sign-in.
 - If a user loses their device: **Users → Manage → Reset two-step verification**.
 - If an account may be compromised: **Users → Manage → Sign out everywhere**, then **Disable user** or **Reset password**.

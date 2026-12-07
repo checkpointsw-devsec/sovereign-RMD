@@ -42,6 +42,8 @@ test('credentials persist, setup is one-time, and revoked authorization cannot c
     assert.equal((await auth.setup('wrong', 'password-at-least-12', 'password-at-least-12')).status, 401);
     assert.equal((await auth.setup(auth.setupToken, 'password-at-least-12', 'password-at-least-12')).status, 201);
     assert.equal((await auth.createUser('operator', 'another-password', 'operator', () => false)).status, 403);
+    assert.equal((await auth.createUser('viewer', 'viewer-password', 'viewer', undefined,
+        [' Branch A ', 'Production', 'Branch A'])).status, 201);
     store.db.close();
     store = openDatabase(directory);
     auth = new PortalAuth(store.db);
@@ -49,6 +51,11 @@ test('credentials persist, setup is one-time, and revoked authorization cannot c
     assert.equal((await auth.authenticate('admin', 'password-at-least-12')).status, 200);
     assert.equal((await auth.setup('anything', 'password-at-least-12', 'password-at-least-12')).status, 409);
     assert.equal(auth.getUser('operator'), undefined);
+    const viewer = await auth.authenticate('viewer', 'viewer-password');
+    assert.deepEqual(viewer.user, { username: 'viewer', role: 'viewer', accessTags: ['Branch A', 'Production'] });
+    assert.equal(auth.changeUser('viewer', 'admin', 'access-tags', undefined, []).status, 204);
+    assert.deepEqual(auth.getUser('viewer').accessTags, []);
+    assert.throws(() => auth.changeUser('viewer', 'admin', 'access-tags', undefined, 'Branch A'), { status: 400 });
     store.db.close();
 });
 
@@ -63,7 +70,7 @@ test('enrollment import validates TLS, encrypts relay credential, and generator 
     const config = {
         listenHost: '127.0.0.1', port: 18444, tlsCertFile: cert, tlsKeyFile: cert,
         relay: { platform: 'Linux', target: 'tunnel@localhost', password: 'relay-secret-value', hostPublicKeyFile: hostKey },
-        gateways: { lab: { name: 'Lab' } }
+        gateways: { lab: { name: 'Lab', accessTags: ['Branch A', 'Production'] } }
     };
     fs.writeFileSync(file, JSON.stringify(config));
     const store = openDatabase(directory);
@@ -88,6 +95,9 @@ test('enrollment import validates TLS, encrypts relay credential, and generator 
     await assert.rejects(saveSettings(store, invalid));
     assert.equal(storedEnrollment(store).relay.password, 'relay-secret-value');
     saveProfile(store.db, 'lab', { name: 'Lab' });
+    assert.deepEqual(storedEnrollment(store).profiles.get('lab').settings.accessTags, ['Branch A', 'Production']);
+    saveProfile(store.db, 'lab', { name: 'Lab', accessTags: [] });
+    assert.deepEqual(storedEnrollment(store).profiles.get('lab').settings.accessTags, []);
     store.db.close();
     const bundle = path.join(directory, 'lab-enroll.sh');
     const generated = spawnSync(process.execPath, [path.join(root, 'Generate-GatewayBootstrap.js'),

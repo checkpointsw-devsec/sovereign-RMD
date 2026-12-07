@@ -102,6 +102,9 @@ test('database search is bounded, literal, stable and refreshed by identity, lab
     rows[2].label = 'Percent %_ Gateway';
     rows[2].publicIpv6 = '2001:4860:4860::8888';
     rows[3].accessPending = true;
+    rows[119].accessTags = ['Branch A', 'Production'];
+    rows[120].accessTags = ['Branch B'];
+    rows[121].accessTags = ['branch a'];
     fs.writeFileSync(file, JSON.stringify(rows));
     registry.initialize(file, () => {});
     const first = registry.search('');
@@ -113,6 +116,16 @@ test('database search is bounded, literal, stable and refreshed by identity, lab
     assert.equal(second.ids.length, 50);
     assert.equal(new Set([...first.ids, ...second.ids]).size, 100);
     assert.equal(registry.search('', 999999).ids.length, 24);
+    assert.deepEqual(registry.search('', 2, ['Branch A', 'Branch B']), {
+        ids: ['gateway-119', 'gateway-120'], total: 2, page: 1, pageCount: 1
+    });
+    assert.equal(registry.search('', 1, []).total, 0);
+    assert.deepEqual(registry.search('', 1, ['Production']).ids, ['gateway-119']);
+    const { accessTags, ...withoutTags } = rows[119];
+    registry.replace({ ...withoutTags, label: 'New branch label' });
+    assert.deepEqual(registry.get('gateway-119').accessTags, accessTags);
+    registry.replace({ ...withoutTags, accessTags: [] });
+    assert.equal(registry.search('', 1, ['Production']).total, 0);
     assert.deepEqual(registry.search('%_').ids, ['gateway-002']);
     assert.equal(registry.search("' OR 1=1 --").total, 0);
     assert.deepEqual(registry.search('[2001:4860:4860:0:0:0:0:8888]').ids, ['gateway-002']);
