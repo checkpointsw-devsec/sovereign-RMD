@@ -20,6 +20,7 @@ const WebSocket = require('ws');
 const { openDatabase } = require('../lib/portal-database');
 const { GatewayRegistry } = require('../lib/gateway-registry');
 const { saveSettings, saveProfile } = require('../lib/enrollment-database');
+const { prepareEnrollmentBundle } = require('../lib/enrollment-bundle');
 const { ApiTokens } = require('../lib/api-tokens');
 const { Alerts } = require('../lib/alerts');
 
@@ -863,12 +864,23 @@ test('the management API covers the administrator pages with scoped tokens and a
     const managementScopes = ['unregister', 'gateways', 'profiles', 'enrollment', 'alerts', 'audit', 'tokens', 'users'];
     const manager = tokens.create('manager', managementScopes, 'admin', 30).secret;
     const statusOnly = tokens.create('monitor', ['status'], 'admin', 30).secret;
+    const bundleReader = tokens.create('bundle-reader', ['bundles'], 'admin', 30).secret;
+    const legacyToken = 'f'.repeat(64);
+    const bundleDirectory = path.join(directory, 'enrollments');
+    const bundleSecret = 'e'.repeat(64);
+    const filename = 'depot-enroll.sh';
+    fs.mkdirSync(bundleDirectory, { mode: 0o700 });
+    const individual = await prepareEnrollmentBundle({}, 'depot', bundleSecret, filename, 'https://enroll.example.test', bundleDirectory);
+    individual.save();
+    const automaticBundle = await prepareEnrollmentBundle({}, 'automatic', 'd'.repeat(64), 'fleet-enroll.sh',
+        'https://enroll.example.test', bundleDirectory, undefined, { identity_mode: 'interface-mac', interface_name: 'Mgmt' });
+    automaticBundle.save();
     seed.db.close();
     child = spawn(process.execPath, [path.join(root, 'server.js')], {
         cwd: directory, env: {
             ...process.env, GATEWAY_DATA_DIR: directory, GATEWAYS_FILE: path.join(directory, 'missing.json'),
             PORTAL_PORT: String(port), GATEWAY_ADDRESS_PORT: '', GATEWAY_ENROLLMENT_DISABLED: 'true', GATEWAY_API_PORT: String(apiPort),
-            GATEWAY_REGISTRATION_TOKEN: '', PORTAL_PUBLIC_ORIGIN: portalOrigin, GATEWAY_PUBLIC_DOMAIN: '', GATEWAY_PUBLIC_HOSTS_FILE: ''
+            GATEWAY_REGISTRATION_TOKEN: legacyToken, PORTAL_PUBLIC_ORIGIN: portalOrigin, GATEWAY_PUBLIC_DOMAIN: '', GATEWAY_PUBLIC_HOSTS_FILE: ''
         }, stdio: ['ignore', 'pipe', 'pipe']
     });
     let stderr = '';
@@ -899,6 +911,43 @@ test('the management API covers the administrator pages with scoped tokens and a
     const wrongMethod = await api('PUT', '/api/gateways/lab', { label: 'Lab' });
     assert.equal(wrongMethod.status, 405);
     assert.equal(wrongMethod.headers.allow, 'GET, PATCH, DELETE');
+
+    // Saved individual bundles require the dedicated scope and stay on the loopback API.
+    const bundleApi = '/api/enrollment/bundles/';
+    assert.equal((await api('GET', bundleApi + filename)).status, 401);
+    assert.equal((await api('GET', bundleApi + filename, undefined, legacyToken)).status, 401);
+    assert.equal((await api('POST', '/api/tokens', { name: 'legacy-bundle-reader', scopes: ['bundles'], validityDays: 1 }, legacyToken)).status, 403);
+    const download = await api('GET', bundleApi + filename, undefined, bundleReader);
+    assert.equal(download.status, 200);
+    assert.equal(download.headers['cache-control'], 'no-store');
+    assert.equal(download.json.filename, filename);
+    assert.equal(download.json.encoding, 'base64');
+    assert.deepEqual(Buffer.from(download.json.content, 'base64'), fs.readFileSync(path.join(bundleDirectory, filename)));
+    assert.equal((await request(port, portalHost, bundleApi + filename, { headers: { Authorization: 'Bearer ' + bundleReader } })).status, 404);
+    const downloads = await api('GET', '/api/audit?actor=api-token:bundle-reader');
+    assert.equal(downloads.json.entries[0].event, 'enrollment_bundle_downloaded');
+    assert.equal(downloads.json.entries[0].gatewayId, 'depot');
+    assert.equal(downloads.json.entries[0].detail, filename);
+    assert.ok(!downloads.body.includes(bundleSecret));
+
+    fs.writeFileSync(path.join(bundleDirectory, 'invalid-enroll.sh'), '#!/bin/sh\n');
+    fs.writeFileSync(path.join(bundleDirectory, 'oversize-enroll.sh'), Buffer.alloc(512 * 1024 + 1));
+    fs.linkSync(path.join(bundleDirectory, filename), path.join(bundleDirectory, 'linked-enroll.sh'));
+    assert.equal((await api('GET', bundleApi + 'linked-enroll.sh', undefined, bundleReader)).status, 404);
+    fs.unlinkSync(path.join(bundleDirectory, 'linked-enroll.sh'));
+    if (process.platform !== 'win32') {
+        fs.symlinkSync(filename, path.join(bundleDirectory, 'symlink-enroll.sh'));
+        assert.equal((await api('GET', bundleApi + 'symlink-enroll.sh', undefined, bundleReader)).status, 404);
+        const moved = bundleDirectory + '-moved';
+        fs.renameSync(bundleDirectory, moved);
+        fs.symlinkSync(moved, bundleDirectory, 'dir');
+        assert.equal((await api('GET', bundleApi + filename, undefined, bundleReader)).status, 404);
+        fs.unlinkSync(bundleDirectory);
+        fs.renameSync(moved, bundleDirectory);
+    }
+    for (const name of ['fleet-enroll.sh', 'missing-enroll.sh', 'invalid-enroll.sh', 'oversize-enroll.sh', '..%2F' + filename]) {
+        assert.equal((await api('GET', bundleApi + name, undefined, bundleReader)).status, 404, name);
+    }
 
     // Gateways: list, search, details, label, unregister and removal.
     const listed = await api('GET', '/api/gateways?q=bran');

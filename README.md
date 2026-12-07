@@ -382,6 +382,7 @@ The administrator pages are also available as JSON endpoints on the same loopbac
 | `unregister` | `DELETE /api/gateways/{id}` |
 | `profiles` | `GET /api/enrollment/profiles` (`?page=`), `GET`/`PUT`/`DELETE /api/enrollment/profiles/{id}` |
 | `enrollment` | `GET`/`PATCH /api/enrollment/settings`, `POST /api/enrollment/automatic/revoke` |
+| `bundles` | `GET /api/enrollment/bundles/{filename}` downloads a saved individual enrollment bundle |
 | `alerts` | `GET`/`PATCH /api/alerts`, `POST /api/alerts/test` |
 | `audit` | `GET /api/audit` (`?actor=`, `?gateway=`, `?event=` prefix, `?page=`) |
 | `tokens` | `GET`/`POST /api/tokens` (`{"name":"…","scopes":["…"],"validityDays":30}`), `DELETE /api/tokens/{id}` |
@@ -394,9 +395,15 @@ The administrator pages are also available as JSON endpoints on the same loopbac
 - **Audit:** every change is in the **Audit log** with the token as the user (`api-token:<name>`). Label changes through the API are logged as `gateway_label_changed`.
 - **Privilege:** a `tokens` token only creates tokens with a subset of its own scopes that expire no later than itself. The `users` scope can create administrators, so treat it like an administrator account.
 - **Restart:** enrollment listener and relay changes apply after a portal restart, as on the settings page.
-- **Not in the API:** enrollment tokens, bundle files, HTTPS certificate trust, and your own account and two-step settings.
+- Use the admin UI to issue enrollment tokens, generate or delete bundles, manage HTTPS certificate trust, and change your own account and two-step settings.
 
 `GET /api/gateways/status` takes precedence over the details route, so a gateway with the ID `status` is read from the list.
+
+After saving an individual bundle, create a named API token with the `bundles` scope in **Enrollment → API tokens**. The download endpoint returns JSON with `filename`, `encoding` set to `base64`, and `content` containing the encoded script. Run the [curl example](docs/download-enrollment-bundle.sh) on the portal host with `curl`, `jq`, and `base64` installed. It decodes the bundle into a mode `0600` file in the current directory.
+
+```sh
+sh docs/download-enrollment-bundle.sh lab-enroll.sh 8081 < /path/to/bundle-api.token
+```
 
 ```sh
 read -rs GATEWAY_API_TOKEN && export GATEWAY_API_TOKEN
