@@ -34,7 +34,7 @@ The installer:
 1. writes the non-secret settings to `portal.env` (and the Compose selections to `.env`);
 2. makes `data/` private to the container account (UID 10001) and prepares the read-only `config/` folder;
 3. in remote mode, enables the HTTPS proxy container (nginx on port 443) with a self-signed certificate in `certs/`;
-4. on the first run, sets up gateway enrollment on HTTPS port `8443` by default, creates its private CA and listener certificate in `data/tls/`, and configures the local SSH relay account `tunnel` with its sshd restrictions and tunnel-port firewall;
+4. on the first run, sets up gateway enrollment on HTTPS port `8443` by default, creates the enrollment CA certificate and listener pair in `data/tls/`, stores the root-only CA key in `config/enrollment-ca.key`, and configures the local SSH relay account `tunnel` with its sshd restrictions and tunnel-port firewall;
 5. builds the image, or pulls a prebuilt one (`--image registry.example.com/gateway-access-portal@sha256:…`), and starts the containers with `docker compose`;
 6. removes the old gateway browser-port redirect on an upgrade.
 
@@ -71,11 +71,13 @@ User password hashes, two-step verification secrets, enrollment settings, the ga
 
 `data/` is mounted from the project folder into the container at `/app/data`. It is excluded from Git and from the image. It must be owned by UID 10001 with mode `0700`, and its files must be `0600`; the portal refuses to open a database or key that others can read. The container's `umask 077` keeps new files private. Do not put the project folder in a synced or shared location.
 
-Back up by stopping the container and copying `data/` (database, `-wal`, `-shm`, `enrollment.key` and the enrollment TLS files in `data/tls/` together), `config/`, `certs/`, `portal.env` and `.env`. Database schema upgrades run automatically at start-up through numbered migrations.
+The installer checks `data/` and `config/` using open directory descriptors and applies ownership and modes to validated open files. Restore these folders using directories and regular files. The installer rejects symbolic links, hard-linked files and special files in these folders.
+
+Back up by stopping the container and copying `data/` (database, `-wal`, `-shm`, `enrollment.key` and the enrollment TLS files in `data/tls/` together), `config/` (including `enrollment-ca.key` if present), `certs/`, `portal.env` and `.env`. Database schema upgrades run automatically at start-up through numbered migrations.
 
 ### Upgrading from an earlier version
 
-- **Data from an older installation:** stop the old portal, copy its whole data folder into the project's `data/`, then run the installer. That includes the database with its `-wal`/`-shm` files and `enrollment.key`. Older Windows-based versions kept data in `%LOCALAPPDATA%\GatewayAccess\Portal`.
+- To move an older installation, stop the old portal and restore its backup before running the installer. Include the database with its `-wal`/`-shm` files, `enrollment.key` and the enrollment TLS files. Older Windows-based versions kept data in `%LOCALAPPDATA%\GatewayAccess\Portal`. [Backup and restore](docs/admin/admin-guide.md#backup-and-restore)
 - **Remote gateway web UIs** now use dedicated HTTPS hostnames. Configure DNS, certificate coverage and hostname settings before upgrading. [Remote access setup](docs/admin/admin-guide.md#6-remote-access-through-a-reverse-proxy)
 - **Legacy `gateways.json` registry:** copy it to `data/gateways.json` and add `GATEWAYS_FILE=/app/data/gateways.json` to `portal.env` for the first start. The portal imports it once in a single transaction, together with `gateways.json.addresses.json` if present. Remove the setting and the file afterwards. Invalid records, conflicting ports or malformed address data fail the whole import.
 - **Legacy enrollment JSON:** import it once with the container stopped:
@@ -254,7 +256,7 @@ The dashboard is a table with 50 gateways per page, sorted by ID. Its columns ar
 
 The enrolled connector reports the local source address for its route to the relay with each lease. The dashboard shows it under **Interface IP** and marks reports older than a minute as **(last known)**.
 
-The connector reports its host name at enrollment and updates its public addresses on lease renewal. It queries ipify over HTTPS every five minutes and when reconnecting. Failed lookups retry after 30 seconds and keep the last successful address. Behind CGNAT the public IPv4 is the shared egress address. Set `GATEWAY_PUBLIC_IP_LOOKUP=off` for the connector to disable the lookup. [ipify API](https://www.ipify.org/#api-usage)
+The connector reports its host name at enrollment and updates its public addresses on lease renewal. It queries ipify over HTTPS every five minutes. A confirmed reconnect can bring the next lookup forward, with at least 30 seconds between attempts for each address family. Failed lookups retry after 30 seconds and keep the last successful address. The dashboard marks public addresses **(last known)** after 10 minutes without a new observation, or when the connector supplied no observation time. Behind CGNAT the public IPv4 is the shared egress address. Set `GATEWAY_PUBLIC_IP_LOOKUP=off` for the connector to disable the lookup. [ipify API](https://www.ipify.org/#api-usage)
 
 ## Local and remote mode
 
@@ -352,7 +354,7 @@ Manual registration of a gateway with its own key:
             webTunnelPort:20101, sshTunnelPort:20102, reportRelayPort:18082}' lab-request.json > lab-register.json
    curl --fail -H "Authorization: Bearer $GATEWAY_API_TOKEN" -H 'Content-Type: application/json' \
         --data @lab-register.json http://localhost:8081/api/gateways | jq -r .tunnelAuthorizedKey \
-        | sudo tee -a ~tunnel/.ssh/authorized_keys
+        | sudo -u tunnel tee -a ~tunnel/.ssh/authorized_keys
    ```
 
 3. Create the invitation and transfer it to the gateway. It holds seven lines: format, ID, relay account, relay host key, web tunnel port, SSH tunnel port and gateway HTTPS port.
@@ -479,12 +481,14 @@ Users turn on time-based one-time codes on the **Account** page; Microsoft Authe
 
 - **Portal sign-in by key:**
   1. In **Enrollment → Settings → SSH relay**, choose **Portal SSH key**.
-  2. Add the displayed key, prefixed with `from="<portal address>"`, to the tunnel account's `authorized_keys`.
+  2. As the `tunnel` account, add the displayed key, prefixed with `from="<portal address>"`, to its `authorized_keys`.
   3. Turn off password authentication for that account (`Match User tunnel` + `PasswordAuthentication no`).
 
   The stored relay password is discarded.
 
   A malformed stored key requires an explicit repair and a replacement key entry on the relay. [Repair a malformed portal relay key](docs/admin/admin-guide.md#repair-a-malformed-portal-relay-key)
+
+  For a local relay, the installer validates the SSH directory, `authorized_keys` and its lock file without following symbolic links.
 - **Tunnel ports are reachable by local processes on the relay host.** Use a host dedicated to Gateway Access. Allow new loopback connections to the tunnel port range only from the tunnel account and the portal container (UID 10001):
 
   ```sh
@@ -519,7 +523,7 @@ The container runs as UID 10001 with a read-only root file system, a small `/tmp
 | `GATEWAY_REGISTRATION_CA_FILE` | unset | CA bundle for gateways registered through the provisioning API |
 | `GATEWAY_REGISTRATION_TOKEN` | unset | Deprecated full-power provisioning token |
 
-Only non-secret settings belong in `portal.env`. `.env` holds the Compose selections the installer writes: `COMPOSE_PROFILES=proxy` in remote mode and `PORTAL_IMAGE` for a prebuilt image.
+Only non-secret settings belong in `portal.env`. The installer writes `COMPOSE_PROFILES=proxy` and `PORTAL_PORT` to `.env` in remote mode, plus `PORTAL_IMAGE` when using a prebuilt image. Nginx receives `PORTAL_PORT` from `.env` and its own proxy settings. For manual remote setup, set the same `PORTAL_PORT` in `.env` and `portal.env` when using a port other than `8080`. [Remote access setup](docs/admin/admin-guide.md#6-remote-access-through-a-reverse-proxy)
 
 ### Development
 

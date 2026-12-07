@@ -68,9 +68,9 @@ The project contains no keys, certificates, passwords or database. Everything se
 
 The container runs as an unprivileged user with a read-only file system, no Linux capabilities and `no-new-privileges`. It restarts automatically.
 
-Running the installer again upgrades the image and keeps `data/` and administrator-managed settings in `portal.env`, including `GATEWAY_ENROLLMENT_DISABLED` and `GATEWAY_REGISTRATION_CA_FILE`. To move an existing installation, stop the old portal and copy its whole `data/` folder into the project folder before running the installer.
+Running the installer again upgrades the image and keeps `data/` and administrator-managed settings in `portal.env`, including `GATEWAY_ENROLLMENT_DISABLED` and `GATEWAY_REGISTRATION_CA_FILE`. To move an existing installation, stop the old portal and restore from a backup before running the installer. [Backup and restore](#backup-and-restore)
 
-Manual alternative: copy `portal.env.example` to `portal.env` and edit it. Then run `sudo chown -R 10001:10001 data && sudo chmod 700 data`, and start with `docker compose up -d --build`.
+For a fresh manual installation, copy `portal.env.example` to `portal.env` and edit it. Create the empty data directory with `sudo install -d -o 10001 -g 10001 -m 0700 data`, then start with `docker compose up -d --build`. Use the installer to set permissions on restored data and configuration. It opens directories and files without following symbolic links and sets permissions through validated file descriptors. The installer rejects symbolic links, hard-linked files and special files in these folders.
 
 > **Keep `data/` private and out of file synchronization.** The database, encryption key, setup token and enrollment bundles are in `data/`. Do not put the project folder in a synced or shared location.
 
@@ -98,12 +98,14 @@ These steps assume the recommended layout: the relay is the portal server itself
 
 > **Done by the installer.** Unless you answer no to "Set up the SSH relay on this server" (or pass `--no-relay-setup`), `install-portal.py` does steps 1–4 on the portal server. It creates the account, writes the restrictions to `/etc/ssh/sshd_config.d/gateway-tunnel.conf` with `PasswordAuthentication no`, and checks that sshd settings for other accounts stay unchanged. It copies the host key to `config/relay-host-key.pub`. The firewall rules go in the `GATEWAY-TUNNELS` iptables chain, reapplied at boot by `gateway-tunnel-firewall.service`. Accounts listed with `--firewall-allow-users` (default: the account that ran `sudo`) may also reach the tunnel ports. The rules affect only new loopback connections to the tunnel port range, not SSH or other ports. Remove them with `sudo systemctl disable --now gateway-tunnel-firewall`.
 
+The installer validates the relay's SSH directory, `authorized_keys` and the key-update lock using file descriptors that reject symbolic links. For manual setup and maintenance, run key-file commands as the relay account.
+
 1. Create a dedicated account named `tunnel`, with a home directory and `~/.ssh/authorized_keys`:
 
    ```sh
    sudo useradd --create-home --shell /bin/sh tunnel
-   sudo install -d -m 700 -o tunnel -g tunnel ~tunnel/.ssh
-   sudo install -m 600 -o tunnel -g tunnel /dev/null ~tunnel/.ssh/authorized_keys
+   sudo -u tunnel install -d -m 700 ~tunnel/.ssh
+   sudo -u tunnel install -m 600 /dev/null ~tunnel/.ssh/authorized_keys
    ```
 
 2. Restrict it in `/etc/ssh/sshd_config`:
@@ -151,8 +153,10 @@ The portal signs in to the relay with its own SSH key; you install that key in [
 
 The installer also sets up these files and settings:
 
-- **TLS** in `data/tls/`: a private CA `enrollment-ca.crt` (10 years) and the listener certificate `enrollment.crt` with key `enrollment.key` (825 days, issued for the listen IP). The portal uses `/app/data/tls/enrollment.crt`, `/app/data/tls/enrollment.key`, and `/app/data/tls/enrollment-ca.crt` as the **Enrollment CA** included in bundles. The CA key `enrollment-ca.key` stays readable by root only.
+- **TLS** in `data/tls/`: a private CA certificate `enrollment-ca.crt` (10 years) and the listener certificate `enrollment.crt` with key `enrollment.key` (825 days, issued for the listen IP). The portal uses `/app/data/tls/enrollment.crt` and `/app/data/tls/enrollment.key` for the listener, and includes `/app/data/tls/enrollment-ca.crt` as the **Enrollment CA** in bundles. The installer stores the CA private key at `config/enrollment-ca.key`, readable by root only (mode `0600`).
 - **Relay**: `tunnel@<listen IP>`, Linux, host key `/app/config/relay-host-key.pub`, sign-in with the **Portal SSH key**. The key is added to `~tunnel/.ssh/authorized_keys` with `from="127.0.0.1,<listen IP>"`, and the installer tests the sign-in. For a relay on another server, use `--no-relay-setup --relay-account tunnel@relay.example.com`.
+
+An installer upgrade moves the existing root-only CA key from `data/tls/enrollment-ca.key` to `config/enrollment-ca.key` and preserves the CA used by existing bundles.
 
 > **The relay account is also the address gateways connect to.** Bundles and enrollment answers give it to the gateways, so it must be an address they can reach, never `127.0.0.1` or `localhost`. Otherwise each gateway connects to its own SSH server and fails with "REMOTE HOST IDENTIFICATION HAS CHANGED". If you correct the address and the relay host key stays the same, run `sudo python3 install-portal.py --reconfigure-enrollment`. It moves existing gateways to the new address; then rerun the enrollment script on each affected gateway.
 
@@ -174,7 +178,7 @@ For an externally managed certificate, install a matching, valid certificate and
      - **Relay platform**: Linux.
      - **Relay account**: `tunnel@<server IP or name the gateways reach>`, for example `tunnel@relay.example.com`. Never use `127.0.0.1` or `localhost`: gateways connect to this address.
      - **Relay host public key path**: `/app/config/relay-host-key.pub`
-3. Under **Portal SSH key**, copy the displayed line and add it to `~tunnel/.ssh/authorized_keys` on the relay. Restrict it to the portal's address: the portal server's IP. When the relay is this server, also allow `127.0.0.1`, for example `from="127.0.0.1,192.168.10.5"`.
+3. Under **Portal SSH key**, copy the displayed line. As the `tunnel` account on the relay, add it to `~tunnel/.ssh/authorized_keys`. Restrict it to the portal server's IP address. When the relay is this server, also allow `127.0.0.1`, for example `from="127.0.0.1,192.168.10.5"`.
 
    ```text
    from="127.0.0.1,192.168.10.5" ssh-ed25519 AAAA… gateway-access-portal
@@ -193,7 +197,7 @@ docker compose stop portal
 docker compose run --rm --no-deps portal node Configure-Enrollment.js repair-relay-key
 ```
 
-On the relay, replace the portal's management key entry in the relay account's `authorized_keys` with the printed key and keep its `from=` restriction. Leave the individual gateway tunnel key entries in place. Start the portal and verify that it can authenticate to the relay.
+On the relay, use the `tunnel` account to replace the portal's management key entry in `authorized_keys` with the printed key and keep its `from=` restriction. Leave the individual gateway tunnel key entries in place. Start the portal and verify that it can authenticate to the relay.
 
 ```sh
 docker compose up -d portal
@@ -254,6 +258,10 @@ The bundle appears in **Enrollment → Bundle files**.
 ## 6. Remote access through a reverse proxy
 
 In remote mode the installer runs the HTTPS reverse proxy as a second container, `proxy` (nginx, host networking, TLS on port 443). It forwards every request to the portal on `127.0.0.1:PORTAL_PORT` and keeps the original `Host` header. It also supports WebSockets, overwrites `X-Forwarded-Proto` with `https` and appends the client address to `X-Forwarded-For`. Its log contains no query strings, cookies or `Authorization` headers. The configuration is in `proxy/`. The installer enables the container with `COMPOSE_PROFILES=proxy` in `.env`, so `docker compose up -d` starts it too.
+
+Nginx receives only `PORTAL_PORT` and its proxy-specific settings. The installer keeps the port in `.env` and `portal.env` in sync. For manual port changes, set the same `PORTAL_PORT` in both files and apply the change with `docker compose up -d`.
+
+On upgrade the installer updates the stock proxy environment block in `docker-compose.yml`. If your customized proxy service still imports `portal.env`, update it to pass only `PORTAL_PORT` and its own settings before recreating the proxy.
 
 Set `PORTAL_PUBLIC_ORIGIN` in `portal.env` to your administrative HTTPS URL, such as `https://portal.example.com`. Gateway web UIs use separate hostnames on the same HTTPS port. Choose one hostname configuration in `portal.env`.
 
@@ -371,7 +379,7 @@ The webhook token and SMTP password are stored encrypted with `data/enrollment.k
 ### Backup and restore
 
 1. `docker compose stop`
-2. Copy the whole `data/` folder: `portal.sqlite3`, `portal.sqlite3-wal`, `portal.sqlite3-shm` and `enrollment.key` together. Also back up `config/`, `certs/`, `portal.env` and `.env`.
+2. Copy the whole `data/` folder: `portal.sqlite3`, `portal.sqlite3-wal`, `portal.sqlite3-shm` and `enrollment.key` together. Also back up `config/` (including `enrollment-ca.key` if present), `certs/`, `portal.env` and `.env`.
 3. `docker compose start`
 
 Store the backup encrypted and with the same access restrictions as the live folder. Both the database and the key are needed to restore. To restore, put the folders back and rerun the installer to reset their ownership.

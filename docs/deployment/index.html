@@ -409,6 +409,7 @@ article .task-list-item > ul { list-style: disc; padding-left: 23px; }
 </table></div>
 </div></section>
 <section class="doc-chapter" id="chapter-3-before-you-deploy-a-gateway" data-title="3. Before you deploy a gateway" aria-labelledby="3-before-you-deploy-a-gateway"><div class="chapter-intro" data-search-section="" data-title="3. Before you deploy a gateway"><h2 id="3-before-you-deploy-a-gateway" tabindex="-1" data-chapter="03">3. Before you deploy a gateway<a class="heading-link" data-enhancement="true" href="#3-before-you-deploy-a-gateway" aria-label="Link to 3. Before you deploy a gateway"><svg class="icon " aria-hidden="true" viewbox="0 0 24 24"><path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 1 1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" transform="translate(1 0)"></path></svg></a></h2>
+<p>For portal and relay host setup, follow the administrator guide. The installer applies permissions to validated files in <code>data/</code> and <code>config/</code> and checks relay SSH files without following symbolic links. Use the <code>tunnel</code> account for manual edits to relay key files. The bundled Nginx proxy receives only <code>PORTAL_PORT</code> and its own settings. <a href="../admin/">Administrator guide</a></p>
 <p>Check the following:</p>
 <ul>
 <li>[ ] <strong>Bundle.</strong> You have the enrollment bundle from the portal administrators (<code>automatic-enroll.sh</code> for the global rollout, or <code>&lt;gateway&gt;-enroll.sh</code> for a single gateway), and it hasn't expired. Global bundles are valid for 1–90 days.</li>

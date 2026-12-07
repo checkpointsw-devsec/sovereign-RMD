@@ -254,43 +254,111 @@ test('Gaia ifconfig and modern ip outputs supply the selected interface identity
     assert.equal(run('interface-ipv4', "ip() { printf '2: Mgmt inet 192.168.10.82/24 scope global Mgmt\\n'; }"), '192.168.10.82');
 });
 
-test('public IP reporting retries only failed families and refreshes on restart', { skip: !shellAvailable }, t => {
+test('public IP retries preserve observations and confirmed reconnects respect the retry interval', { skip: !shellAvailable }, t => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-public-ip-test-'));
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
     const script = fs.readFileSync(path.join(__dirname, '..', 'gateway-enrollment.sh'), 'utf8');
     const functions = script.slice(0, script.lastIndexOf('\ncase "${1:-}" in'));
     const fixture = String.raw`
 run_dir=$1
-stop_after=$2
+printf '0\n' > "$run_dir/clock"
+public_ip_retry_time() { cat "$run_dir/clock"; }
+public_ip_observation_time() { printf '%s' "$((1700000000000 + $(public_ip_retry_time) * 1000))"; }
 public_ip_address() {
-    printf '%s\n' "$1" >> "$run_dir/calls"
+    now=$(public_ip_retry_time)
+    printf '%s %s\n' "$now" "$1" >> "$run_dir/calls"
     if [ "$1" = 6 ]; then printf '2606:4700::1111'; return; fi
-    attempts=$(awk '$1 == 4 {n++} END {print n}' "$run_dir/calls")
-    if [ "$attempts" -eq 2 ]; then printf '8.8.8.8'; fi
+    if [ "$now" -eq 30 ]; then printf '8.8.8.8'; fi
 }
-sleep() {
-    printf '%s ' "$1"
-    cat "$run_dir/public-ip.fields"
-    if [ "$(wc -l < "$run_dir/calls")" -eq "$stop_after" ]; then kill -TERM "$$"; fi
+wait_for_public_ip_refresh() {
+    printf '%s\n' "$1" >> "$run_dir/delays"
+    case "$(wc -l < "$run_dir/delays" | tr -d ' ')" in
+        1) printf '30\n' > "$run_dir/clock"; return 124 ;;
+        2) printf '31\n' > "$run_dir/clock"; printf 'refresh' ;;
+        3) printf '32\n' > "$run_dir/clock"; printf 'refresh' ;;
+        4) printf '60\n' > "$run_dir/clock"; return 124 ;;
+        5) printf '61\n' > "$run_dir/clock"; return 124 ;;
+        6) printf 'stop' ;;
+    esac
 }
 report_public_ips
 `;
-    const run = stopAfter => {
-        const result = spawnSync(shell, ['-s', directory, String(stopAfter)], {
-            input: functions + '\n' + fixture, encoding: 'utf8', timeout: 5000,
-            env: { ...process.env, GATEWAY_PUBLIC_IP_LOOKUP: 'https://ip.example.test' }
-        });
-        assert.ifError(result.error);
-        assert.equal(result.status, 0, result.stderr);
-        return result.stdout.trimEnd().split('\n');
-    };
-    const both = ',"publicIpv4":"8.8.8.8","publicIpv6":"2606:4700::1111"';
-    assert.deepEqual(run(5), [
-        '30 ,"publicIpv6":"2606:4700::1111"', '270 ' + both, '30 ' + both, '30 ' + both
-    ]);
-    run(7);
-    assert.deepEqual(fs.readFileSync(path.join(directory, 'calls'), 'utf8').trim().split('\n'),
-        ['4', '6', '4', '6', '4', '4', '6']);
+    const result = spawnSync(shell, ['-s', directory], {
+        input: functions + '\n' + fixture, encoding: 'utf8', timeout: 5000
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    const read = name => fs.readFileSync(path.join(directory, name), 'utf8').trim().split('\n');
+    assert.deepEqual(read('delays'), ['30', '270', '29', '28', '1', '29']);
+    assert.deepEqual(read('calls'), ['0 4', '0 6', '30 4', '31 6', '60 4', '61 6']);
+    assert.deepEqual(JSON.parse('{' + read('public-ip.fields').join('').slice(1) + '}'), {
+        publicIpv4: '8.8.8.8', publicIpv6: '2606:4700::1111',
+        publicIpv4ObservedAt: 1700000030000, publicIpv6ObservedAt: 1700000061000
+    });
+});
+
+test('public IP reporter shutdown does not signal a retained PID', { skip: !shellAvailable || process.platform !== 'linux' }, t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-public-ip-stop-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const script = fs.readFileSync(path.join(__dirname, '..', 'gateway-enrollment.sh'), 'utf8');
+    const functions = script.slice(0, script.lastIndexOf('\ncase "${1:-}" in'));
+    const fixture = String.raw`
+run_dir=$1
+public_ip_pid=
+kill() { printf 'unexpected signal to %s\n' "$*" >&2; return 1; }
+public_ip_lookup=off
+start_public_ip_reporter
+[ -z "$public_ip_pid" ]
+public_ip_lookup=https://ip.example.test
+public_ip_address() { printf ''; }
+wait_for_public_ip_refresh() {
+    : > "$run_dir/waiting"
+    bounded_command "$1" sh -c 'IFS= read -r stop <&8'
+}
+start_public_ip_reporter
+while [ ! -f "$run_dir/waiting" ]; do sleep 0.01; done
+stop_public_ip_reporter
+[ -z "$public_ip_pid" ]
+
+start_public_ip_reporter
+exec 9>&-
+wait "$public_ip_pid" || true
+public_ip_pid=
+
+report_public_ips() { return 1; }
+start_public_ip_reporter
+wait "$public_ip_pid" || true
+stop_public_ip_reporter
+[ -z "$public_ip_pid" ]
+`;
+    const result = spawnSync(shell, ['-s', directory], {
+        input: functions + '\n' + fixture, encoding: 'utf8', timeout: 5000
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+});
+
+test('connector cleanup signals only a child of the expected process', { skip: !shellAvailable || process.platform !== 'linux' }, () => {
+    const script = fs.readFileSync(path.join(__dirname, '..', 'gateway-enrollment.sh'), 'utf8');
+    const functions = script.slice(0, script.lastIndexOf('\ncase "${1:-}" in'));
+    const fixture = String.raw`
+read -r owner _ < /proc/self/stat
+sleep 60 &
+child=$!
+trap 'command kill "$child" 2>/dev/null || true' EXIT
+kill() { printf '%s\n' "$2"; }
+printf 'child %s\n' "$child"
+signal_owned_child "$child" "$1"
+signal_owned_child "$1" "$owner"
+signal_owned_child "$child" "$owner"
+`;
+    const result = spawnSync(shell, ['-s', String(process.pid)], {
+        input: functions + '\n' + fixture, encoding: 'utf8', timeout: 5000
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^child (\d+)\n\1\n$/);
 });
 
 test('HTTPS reusable enrollment isolates devices, and generated bundles retain identity across reruns', { timeout: 60000 }, async t => {

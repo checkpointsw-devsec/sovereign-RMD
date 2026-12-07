@@ -27,7 +27,7 @@ tokens or keys. Uses only the Python 3.9+ standard library.
 """
 
 import argparse
-from contextlib import closing
+from contextlib import ExitStack, closing, contextmanager, suppress
 import fcntl
 import ipaddress
 import json
@@ -45,7 +45,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from stat import S_IMODE
+from stat import S_IMODE, S_ISDIR, S_ISREG
 from urllib.parse import urlsplit
 
 PROJECT = Path(__file__).resolve().parent
@@ -70,7 +70,8 @@ DEFAULT_ENROLLMENT_PORT = 8443
 # Enrollment TLS: a private CA (its certificate goes into every bundle) and the listener certificate it signs.
 TLS_DIR = DATA / 'tls'
 ENROLL_CA_CERT = TLS_DIR / 'enrollment-ca.crt'
-ENROLL_CA_KEY = TLS_DIR / 'enrollment-ca.key'  # Kept root-only; the portal never reads it.
+ENROLL_CA_KEY = CONFIG / 'enrollment-ca.key'  # Kept root-only outside the writable data tree.
+LEGACY_ENROLL_CA_KEY = TLS_DIR / 'enrollment-ca.key'
 ENROLL_CERT = TLS_DIR / 'enrollment.crt'
 ENROLL_KEY = TLS_DIR / 'enrollment.key'
 ENROLL_CA_NAME = 'Gateway Access enrollment CA'
@@ -473,34 +474,198 @@ def write_settings(settings, dry_run):
         os.replace(candidate, ENV_FILE)
 
 
+@contextmanager
+def directory_fd(path):
+    """Open every component of an absolute path without following symbolic links."""
+    if not path.is_absolute() or '..' in path.parts:
+        raise InstallError('Expected an absolute directory path: ' + str(path))
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(path.anchor, flags)
+    try:
+        for component in path.parts[1:]:
+            try:
+                child = os.open(component, flags, dir_fd=fd)
+            except FileNotFoundError:
+                raise
+            except OSError as error:
+                raise InstallError('Could not open directory without following links: ' + str(path)) from error
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def descriptor_path(fd):
+    return Path('/proc/self/fd') / str(fd)
+
+
+@contextmanager
+def managed_directory(parent_fd, path, mode):
+    with suppress(FileExistsError):
+        os.mkdir(path.name, mode, dir_fd=parent_fd)
+    try:
+        fd = os.open(path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+    except OSError as error:
+        raise InstallError('Could not open directory without following links: ' + str(path)) from error
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def managed_entry(parent_fd, path, *, create=False, writable=False, directories=False):
+    """Pin and validate the inode before opening it for file or metadata operations."""
+    flags = os.O_RDWR if writable else os.O_RDONLY
+    if create:
+        try:
+            fd = os.open(path.name, flags | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent_fd)
+        except FileExistsError:
+            pass
+        else:
+            try:
+                yield fd, os.fstat(fd)
+            finally:
+                os.close(fd)
+            return
+    # O_PATH inspects a symlink, FIFO or device without following it or opening it for I/O.
+    pinned = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent_fd)
+    try:
+        state = os.fstat(pinned)
+        if directories and S_ISDIR(state.st_mode):
+            fd = os.open('.', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=pinned)
+        elif S_ISREG(state.st_mode) and state.st_nlink == 1:
+            fd = os.open(descriptor_path(pinned), flags | os.O_NONBLOCK)
+        else:
+            expected = 'a directory or a regular file with one link' if directories else 'a regular file with one link'
+            raise InstallError('Expected ' + expected + ': ' + str(path))
+        try:
+            state = os.fstat(fd)
+            if S_ISREG(state.st_mode) and state.st_nlink != 1:
+                raise InstallError('Expected a regular file with one link: ' + str(path))
+            yield fd, state
+        finally:
+            os.close(fd)
+    finally:
+        os.close(pinned)
+
+
+def apply_folder_permissions(fd, path, owner, group, directory_mode, file_mode, legacy_ca_inode=None):
+    os.fchown(fd, owner, group)
+    os.fchmod(fd, directory_mode)
+    for name in os.listdir(fd):
+        entry = path / name
+        try:
+            with managed_entry(fd, entry, directories=True) as (child_fd, state):
+                if S_ISDIR(state.st_mode):
+                    # A concurrent installer may still be using its private staging directory.
+                    if entry.name.startswith('.gateway-install.') and state.st_uid == 0 and S_IMODE(state.st_mode) == 0o700:
+                        continue
+                    apply_folder_permissions(child_fd, entry, owner, group, directory_mode, file_mode, legacy_ca_inode)
+                elif entry == ENROLL_CA_KEY or (state.st_dev, state.st_ino) == legacy_ca_inode:
+                    os.fchown(child_fd, 0, 0)
+                    os.fchmod(child_fd, 0o600)
+                else:
+                    os.fchown(child_fd, owner, group)
+                    os.fchmod(child_fd, file_mode)
+        except FileNotFoundError:
+            # The running portal can remove transient files between listing and opening.
+            continue
+
+
+@contextmanager
+def private_staging_directory(parent_fd, parent):
+    """Keep staged data on the destination filesystem, inaccessible to the directory's writer."""
+    name = '.gateway-install.' + secrets.token_hex(16)
+    os.mkdir(name, 0o700, dir_fd=parent_fd)
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+        try:
+            state = os.fstat(fd)
+            if state.st_uid != os.geteuid() or S_IMODE(state.st_mode) != 0o700:
+                raise InstallError('Could not open a private staging directory in ' + str(parent))
+            try:
+                yield fd
+            finally:
+                for entry in os.listdir(fd):
+                    os.unlink(entry, dir_fd=fd)
+        finally:
+            os.close(fd)
+    finally:
+        with suppress(FileNotFoundError):
+            os.rmdir(name, dir_fd=parent_fd)
+
+
+def replace_managed_file(parent_fd, path, content, owner, group, mode):
+    with private_staging_directory(parent_fd, path.parent) as stage_fd:
+        fd = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=stage_fd)
+        with os.fdopen(fd, 'wb') as staged:
+            staged.write(content)
+            staged.flush()
+            os.fchown(fd, owner, group)
+            os.fchmod(fd, mode)
+            os.fsync(fd)
+        os.replace(path.name, path.name, src_dir_fd=stage_fd, dst_dir_fd=parent_fd)
+        os.fsync(parent_fd)
+
+
+def migrate_enrollment_ca_key(config_fd):
+    legacy = LEGACY_ENROLL_CA_KEY
+    try:
+        with directory_fd(legacy.parent) as parent_fd:
+            with managed_entry(parent_fd, legacy) as (fd, state):
+                if state.st_uid != os.geteuid() or S_IMODE(state.st_mode) & 0o077:
+                    raise InstallError('Refusing to migrate an enrollment CA key without private permissions: ' + str(legacy))
+                with os.fdopen(fd, 'rb', closefd=False) as source:
+                    key = source.read()
+                try:
+                    with managed_entry(config_fd, ENROLL_CA_KEY) as (key_fd, _):
+                        with os.fdopen(key_fd, 'rb', closefd=False) as existing:
+                            if existing.read() != key:
+                                raise InstallError('The old and new enrollment CA keys differ. Resolve the conflict before upgrading.')
+                except FileNotFoundError:
+                    replace_managed_file(config_fd, ENROLL_CA_KEY, key, 0, 0, 0o600)
+                identity = (state.st_dev, state.st_ino)
+                with suppress(FileNotFoundError):
+                    current = os.stat(legacy.name, dir_fd=parent_fd, follow_symlinks=False)
+                    if (current.st_dev, current.st_ino) == identity:
+                        os.unlink(legacy.name, dir_fd=parent_fd)
+                # If the running portal moved the legacy file, pin its inode for the rest of the repair.
+                return os.dup(fd) if os.fstat(fd).st_nlink else None
+    except FileNotFoundError:
+        return None
+
+
 def prepare_folders(dry_run):
     step('Preparing folders')
     if dry_run:
         info('[dry-run] ' + str(DATA) + ': owner ' + str(CONTAINER_UID) + ', folders 0700, files 0600')
         info('[dry-run] ' + str(CONFIG) + ': owner root, group ' + str(CONTAINER_UID) + ', folders 0750, files 0640')
         return
-    DATA.mkdir(exist_ok=True)
-    CONFIG.mkdir(exist_ok=True)
-    # Data: private to the container account. Files copied from another server get the same protection.
-    for path in [DATA, *DATA.rglob('*')]:
-        if path.is_symlink():
-            raise InstallError('Symbolic links are not allowed in the data folder: ' + str(path))
-        owner = 0 if path == ENROLL_CA_KEY else CONTAINER_UID
-        os.chown(path, owner, owner)
-        os.chmod(path, 0o700 if path.is_dir() else 0o600)
-    # Config: certificates and keys the portal reads but never writes.
-    for path in [CONFIG, *CONFIG.rglob('*')]:
-        if path.is_symlink():
-            continue
-        os.chown(path, 0, CONTAINER_UID)
-        os.chmod(path, 0o750 if path.is_dir() else 0o640)
+    # Migrate the private issuer key before repairing ownership in the writable data tree.
+    with ExitStack() as protected:
+        legacy_ca_inode = None
+        with directory_fd(CONFIG.parent) as parent_fd:
+            with managed_directory(parent_fd, CONFIG, 0o750) as fd:
+                os.fchown(fd, 0, CONTAINER_UID)
+                os.fchmod(fd, 0o750)
+                legacy_ca_fd = migrate_enrollment_ca_key(fd)
+                if legacy_ca_fd is not None:
+                    protected.callback(os.close, legacy_ca_fd)
+                    state = os.fstat(legacy_ca_fd)
+                    legacy_ca_inode = (state.st_dev, state.st_ino)
+                apply_folder_permissions(fd, CONFIG, 0, CONTAINER_UID, 0o750, 0o640)
+        with directory_fd(DATA.parent) as parent_fd:
+            with managed_directory(parent_fd, DATA, 0o700) as fd:
+                apply_folder_permissions(fd, DATA, CONTAINER_UID, CONTAINER_UID, 0o700, 0o600, legacy_ca_inode)
     info(str(DATA) + ' is private to the container account (UID ' + str(CONTAINER_UID) + ').')
     info('Enrollment TLS files are in ' + str(TLS_DIR) + ', the relay host key is in ' + str(CONFIG) + '.')
 
 
-def openssl(arguments):
+def openssl(arguments, *, pass_fds=()):
     result = subprocess.run(['openssl', *[str(part) for part in arguments]], text=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=pass_fds)
     if result.returncode != 0:
         raise InstallError('openssl failed: ' + (result.stderr.strip().splitlines() or ['unknown error'])[-1])
     return result.stdout
@@ -529,18 +694,18 @@ def enrollment_certificate_problem(certificate, key, address):
         return 'the private key could not be read'
 
 
-def usable_private_key(key):
+def usable_private_key(key, *, pass_fds=()):
     if not key.is_file():
         return False
     try:
-        openssl(['pkey', '-in', key, '-passin', 'pass:', '-noout', '-check'])
+        openssl(['pkey', '-in', key, '-passin', 'pass:', '-noout', '-check'], pass_fds=pass_fds)
         return True
     except InstallError:
         return False
 
 
-def installer_issued_certificate(certificate):
-    if not ENROLL_CA_CERT.is_file() or not ENROLL_CA_KEY.is_file():
+def installer_issued_certificate(certificate, ca_key):
+    if not ENROLL_CA_CERT.is_file() or not ca_key.is_file():
         return False
     try:
         subject = openssl(['x509', '-in', ENROLL_CA_CERT, '-noout', '-subject', '-nameopt', 'RFC2253']).strip()
@@ -559,6 +724,7 @@ def prepare_enrollment_tls(plan, dry_run):
     current = plan.get('current_tls')
     certificate = enrollment_host_path(current['tlsCertFile']) if current else ENROLL_CERT
     key = enrollment_host_path(current['tlsKeyFile']) if current else ENROLL_KEY
+    ca_key = ENROLL_CA_KEY if ENROLL_CA_KEY.exists() or ENROLL_CA_KEY.is_symlink() else LEGACY_ENROLL_CA_KEY
     default_paths = certificate == ENROLL_CERT and key == ENROLL_KEY
     if certificate.exists() != key.exists() or (not default_paths and not certificate.exists()):
         raise InstallError('Provide the enrollment certificate at ' + str(certificate) + ' and its private key at ' + str(key) + '.')
@@ -570,14 +736,14 @@ def prepare_enrollment_tls(plan, dry_run):
             info('Keeping the existing enrollment certificate for ' + address + '.')
             return current or {'tlsCertFile': container_path(certificate), 'tlsKeyFile': container_path(key),
                                'enrollmentCaFile': container_path(ENROLL_CA_CERT) if ENROLL_CA_CERT.exists() else None}
-        if not default_paths or not installer_issued_certificate(certificate):
+        if not default_paths or not installer_issued_certificate(certificate, ca_key):
             raise InstallError('Cannot reuse enrollment TLS for ' + address + ' because ' + problem + '. Put a valid certificate '
                                'with this IP in its subject alternative names at ' + str(certificate) +
                                ' and its matching private key at ' + str(key) + ', then rerun the installer.')
-    if not ENROLL_CA_CERT.exists() and ENROLL_CA_KEY.exists():
+    if not ENROLL_CA_CERT.exists() and ca_key.exists():
         raise InstallError(ENROLL_CA_KEY.name + ' exists without ' + ENROLL_CA_CERT.name + ' in ' + str(TLS_DIR) + '.')
     new_ca = not ENROLL_CA_CERT.exists()
-    if not new_ca and not ENROLL_CA_KEY.exists():
+    if not new_ca and not ca_key.exists():
         raise InstallError('Cannot issue ' + ENROLL_CERT.name + ': ' + ENROLL_CA_KEY.name + ' is missing. Put your own ' +
                            ENROLL_CERT.name + ' and ' + ENROLL_KEY.name + ' in ' + str(TLS_DIR) + ', or remove ' +
                            ENROLL_CA_CERT.name + ' to create a new CA (gateways then need new bundles).')
@@ -594,45 +760,74 @@ def prepare_enrollment_tls(plan, dry_run):
         info('[dry-run] ' + ('create a private enrollment CA (10 years) and ' if new_ca else 'use the existing CA to issue ') +
              ENROLL_CERT.name + ' for ' + names + ' (825 days)')
         return paths
-    DATA.mkdir(exist_ok=True)
-    TLS_DIR.mkdir(exist_ok=True)
+    issue_enrollment_tls(address, new_ca, ca_key)
+    info(('Created a private enrollment CA and ' if new_ca else 'Issued ') + ENROLL_CERT.name + ' for ' + names + ' (825 days).')
+    return paths
+
+
+def issue_enrollment_tls(address, new_ca, ca_key):
+    with directory_fd(DATA.parent) as parent_fd:
+        with managed_directory(parent_fd, DATA, 0o700) as data_fd:
+            with managed_directory(data_fd, TLS_DIR, 0o700) as tls_fd:
+                write_enrollment_tls(address, new_ca, ca_key, tls_fd)
+
+
+def write_enrollment_tls(address, new_ca, ca_key, tls_fd):
     old_umask = os.umask(0o077)
     try:
-        with tempfile.TemporaryDirectory(dir=TLS_DIR) as work:
-            work = Path(work)
+        with private_staging_directory(tls_fd, TLS_DIR) as work_fd, ExitStack() as keys:
+            work = descriptor_path(work_fd)
+            inherited = (work_fd,)
             ca_certificate = ENROLL_CA_CERT
-            ca_key = ENROLL_CA_KEY
             if new_ca:
                 ca_certificate = work / ENROLL_CA_CERT.name
                 ca_key = work / ENROLL_CA_KEY.name
                 openssl(['req', '-x509', '-newkey', 'rsa:3072', '-sha256', '-days', '3650', '-nodes',
                          '-keyout', ca_key, '-out', ca_certificate, '-subj', '/CN=' + ENROLL_CA_NAME,
                          '-addext', 'basicConstraints=critical,CA:TRUE,pathlen:0',
-                         '-addext', 'keyUsage=critical,keyCertSign,cRLSign'])
+                         '-addext', 'keyUsage=critical,keyCertSign,cRLSign'], pass_fds=inherited)
+            else:
+                cert_fd, _ = keys.enter_context(managed_entry(tls_fd, ENROLL_CA_CERT))
+                ca_dir_fd = keys.enter_context(directory_fd(ca_key.parent))
+                ca_fd, state = keys.enter_context(managed_entry(ca_dir_fd, ca_key))
+                if state.st_uid != os.geteuid() or S_IMODE(state.st_mode) & 0o077:
+                    raise InstallError('Refusing to sign with an enrollment CA key without private permissions: ' + str(ca_key))
+                ca_certificate, ca_key = descriptor_path(cert_fd), descriptor_path(ca_fd)
+                inherited += (cert_fd, ca_fd)
             extensions = work / 'server.ext'
             extensions.write_text('basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n'
-                                  'extendedKeyUsage=serverAuth\nsubjectAltName=' + names + '\n', encoding='utf-8')
+                                  'extendedKeyUsage=serverAuth\nsubjectAltName=IP:' + address + '\n', encoding='utf-8')
             request = work / 'server.csr'
             next_key = work / ENROLL_KEY.name
             next_certificate = work / ENROLL_CERT.name
-            old_key = usable_private_key(ENROLL_KEY)
-            key_args = ['-key', ENROLL_KEY, '-passin', 'pass:'] if old_key else [
+            try:
+                listener_key_fd, _ = keys.enter_context(managed_entry(tls_fd, ENROLL_KEY))
+            except FileNotFoundError:
+                old_key = False
+            else:
+                listener_key = descriptor_path(listener_key_fd)
+                inherited += (listener_key_fd,)
+                old_key = usable_private_key(listener_key, pass_fds=inherited)
+            key_args = ['-key', listener_key, '-passin', 'pass:'] if old_key else [
                 '-newkey', 'rsa:3072', '-nodes', '-keyout', next_key]
-            openssl(['req', '-new', *key_args, '-out', request, '-subj', '/CN=' + address])
+            openssl(['req', '-new', *key_args, '-out', request, '-subj', '/CN=' + address], pass_fds=inherited)
             openssl(['x509', '-req', '-in', request, '-CA', ca_certificate, '-CAkey', ca_key,
                      '-set_serial', '0x' + secrets.token_hex(16), '-days', '825', '-sha256', '-extfile', extensions,
-                     '-out', next_certificate])
-            openssl(['verify', '-verify_ip', address, '-purpose', 'sslserver', '-trusted', ca_certificate, next_certificate])
+                     '-out', next_certificate], pass_fds=inherited)
+            openssl(['verify', '-verify_ip', address, '-purpose', 'sslserver', '-trusted', ca_certificate, next_certificate],
+                    pass_fds=inherited)
             if new_ca:
-                os.replace(ca_key, ENROLL_CA_KEY)
-                os.replace(ca_certificate, ENROLL_CA_CERT)
+                with directory_fd(CONFIG.parent) as parent_fd:
+                    with managed_directory(parent_fd, CONFIG, 0o750) as config_fd:
+                        os.fchown(config_fd, 0, CONTAINER_UID)
+                        os.fchmod(config_fd, 0o750)
+                        replace_managed_file(config_fd, ENROLL_CA_KEY, ca_key.read_bytes(), 0, 0, 0o600)
+                os.replace(ca_certificate.name, ENROLL_CA_CERT.name, src_dir_fd=work_fd, dst_dir_fd=tls_fd)
             if not old_key:
-                os.replace(next_key, ENROLL_KEY)
-            os.replace(next_certificate, ENROLL_CERT)
+                os.replace(next_key.name, ENROLL_KEY.name, src_dir_fd=work_fd, dst_dir_fd=tls_fd)
+            os.replace(next_certificate.name, ENROLL_CERT.name, src_dir_fd=work_fd, dst_dir_fd=tls_fd)
     finally:
         os.umask(old_umask)
-    info(('Created a private enrollment CA and ' if new_ca else 'Issued ') + ENROLL_CERT.name + ' for ' + names + ' (825 days).')
-    return paths
 
 
 def run_checked(command, message):
@@ -645,6 +840,17 @@ def run_checked(command, message):
 def sshd_effective(user):
     return run_checked(['sshd', '-T', '-C', 'user=' + user + ',host=localhost,addr=127.0.0.1'],
                        'Could not read the sshd configuration')
+
+
+@contextmanager
+def relay_ssh_directory(account):
+    home = Path(account.pw_dir)
+    path = home / '.ssh'
+    with directory_fd(home) as home_fd:
+        with managed_directory(home_fd, path, 0o700) as fd:
+            os.fchown(fd, account.pw_uid, account.pw_gid)
+            os.fchmod(fd, 0o700)
+            yield fd, path
 
 
 def setup_relay(dry_run):
@@ -675,13 +881,10 @@ def setup_relay(dry_run):
         run_checked(['useradd', '--create-home', '--shell', '/bin/sh', TUNNEL_USER], 'Could not create ' + TUNNEL_USER)
         account = pwd.getpwnam(TUNNEL_USER)
         info('Created account ' + TUNNEL_USER + ' (no password; key sign-in only).')
-    ssh_dir = Path(account.pw_dir) / '.ssh'
-    ssh_dir.mkdir(mode=0o700, exist_ok=True)
-    keys = ssh_dir / 'authorized_keys'
-    keys.touch(mode=0o600, exist_ok=True)
-    for path, mode in ((ssh_dir, 0o700), (keys, 0o600)):
-        os.chown(path, account.pw_uid, account.pw_gid)
-        os.chmod(path, mode)
+    with relay_ssh_directory(account) as (ssh_fd, ssh_dir):
+        with managed_entry(ssh_fd, ssh_dir / 'authorized_keys', create=True) as (key_fd, _):
+            os.fchown(key_fd, account.pw_uid, account.pw_gid)
+            os.fchmod(key_fd, 0o600)
     if not SSHD_DROPIN.exists() or SSHD_DROPIN.read_text(encoding='utf-8') != dropin:
         others = [user for user in (os.environ.get('SUDO_USER'), 'root') if user]
         before = {user: sshd_effective(user) for user in others}
@@ -704,8 +907,9 @@ def setup_relay(dry_run):
         if reload.returncode != 0:
             subprocess.run(['systemctl', 'reload-or-restart', 'sshd'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         info('Wrote ' + str(SSHD_DROPIN) + ' (key sign-in only, no shells or extra forwarding) and reloaded sshd.')
-    CONFIG.mkdir(exist_ok=True)
-    shutil.copyfile(SSH_HOST_KEY, RELAY_HOST_KEY)
+    with directory_fd(CONFIG.parent) as parent_fd:
+        with managed_directory(parent_fd, CONFIG, 0o750) as config_fd:
+            replace_managed_file(config_fd, RELAY_HOST_KEY, SSH_HOST_KEY.read_bytes(), 0, CONTAINER_UID, 0o640)
     info('Pinned the relay host key: ' + str(RELAY_HOST_KEY))
 
 
@@ -788,23 +992,25 @@ def authorize_portal_key(public_key, server_ip):
     # The portal connects to the relay's public address, so the source is that address (or loopback).
     entry = 'from="127.0.0.1,' + server_ip + '",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty ' + public_key
     account = pwd.getpwnam(TUNNEL_USER)
-    ssh_dir = Path(account.pw_dir) / '.ssh'
-    keys = ssh_dir / 'authorized_keys'
-    # Same lock as the portal's relay key script, so concurrent gateway key updates are not lost.
-    lock_path = ssh_dir / '.gateway-enrollment.lock'
-    with open(lock_path, 'a') as lock:
-        os.chown(lock_path, account.pw_uid, account.pw_gid)
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        lines = keys.read_text(encoding='utf-8').splitlines() if keys.exists() else []
-        if entry in lines:
-            return False
-        lines = [line for line in lines if not (line.startswith('from=') and line.endswith(' ' + PORTAL_KEY_COMMENT))]
-        lines.append(entry)
-        temporary = ssh_dir / ('.gateway-keys.' + secrets.token_hex(4))
-        temporary.write_text('\n'.join(lines) + '\n', encoding='utf-8')
-        os.chown(temporary, account.pw_uid, account.pw_gid)
-        os.chmod(temporary, 0o600)
-        os.replace(temporary, keys)
+    with relay_ssh_directory(account) as (ssh_fd, ssh_dir):
+        keys = ssh_dir / 'authorized_keys'
+        # Same lock as the portal's relay key script, so concurrent gateway key updates are not lost.
+        with managed_entry(ssh_fd, ssh_dir / '.gateway-enrollment.lock', create=True, writable=True) as (lock_fd, _):
+            os.fchown(lock_fd, account.pw_uid, account.pw_gid)
+            os.fchmod(lock_fd, 0o600)
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            try:
+                with managed_entry(ssh_fd, keys) as (key_fd, _):
+                    with os.fdopen(key_fd, encoding='utf-8', closefd=False) as existing:
+                        lines = existing.read().splitlines()
+            except FileNotFoundError:
+                lines = []
+            if entry in lines:
+                return False
+            lines = [line for line in lines if not (line.startswith('from=') and line.endswith(' ' + PORTAL_KEY_COMMENT))]
+            lines.append(entry)
+            replace_managed_file(ssh_fd, keys, ('\n'.join(lines) + '\n').encode('utf-8'),
+                                 account.pw_uid, account.pw_gid, 0o600)
     return True
 
 
@@ -846,34 +1052,78 @@ def finish_enrollment(plan, settings):
         info('  from="<portal IP>" ' + public_key)
 
 
+def read_deployment_file(parent_fd, path):
+    try:
+        with managed_entry(parent_fd, path) as (fd, state):
+            with os.fdopen(fd, encoding='utf-8', closefd=False) as file:
+                return file.read(), state
+    except FileNotFoundError:
+        return '', None
+
+
 def compose_env_value(key):
-    if not COMPOSE_ENV.exists():
-        return None
-    for line in COMPOSE_ENV.read_text(encoding='utf-8').splitlines():
+    with directory_fd(COMPOSE_ENV.parent) as parent_fd:
+        contents, _ = read_deployment_file(parent_fd, COMPOSE_ENV)
+    for line in contents.splitlines():
         if line.strip().startswith(key + '='):
             return line.strip()[len(key) + 1:]
     return None
 
 
-def write_compose_env(mode, image, dry_run):
-    """.env selects the Compose profile, so a plain "docker compose up -d" also starts the proxy in remote mode,
-    and the portal image (PORTAL_IMAGE) when a prebuilt registry image is used."""
-    lines = COMPOSE_ENV.read_text(encoding='utf-8').splitlines() if COMPOSE_ENV.exists() else []
-    lines = [line for line in lines if not line.strip().startswith(('COMPOSE_PROFILES=', 'PORTAL_IMAGE='))]
-    if mode == 'remote':
-        lines.append(PROXY_PROFILE_LINE)
-    if image != 'local':
-        lines.append('PORTAL_IMAGE=' + image)
-    if dry_run:
-        info('[dry-run] ' + str(COMPOSE_ENV) + ': ' + (PROXY_PROFILE_LINE if mode == 'remote' else 'no proxy profile') +
-             ('' if image == 'local' else ', PORTAL_IMAGE=' + image))
+def write_compose_env(mode, image, portal_port, dry_run):
+    """Supply the proxy profile and its port, plus the portal image, to plain Compose commands."""
+    with directory_fd(COMPOSE_ENV.parent) as parent_fd:
+        contents, state = read_deployment_file(parent_fd, COMPOSE_ENV)
+        managed = re.compile(r'^\s*(?:export[ \t]+)?(?:COMPOSE_PROFILES|PORTAL_IMAGE|PORTAL_PORT)\s*[:=]')
+        lines = [line for line in contents.splitlines() if not managed.match(line)]
+        if mode == 'remote':
+            lines.append(PROXY_PROFILE_LINE)
+            lines.append('PORTAL_PORT=' + portal_port)
+        if image != 'local':
+            lines.append('PORTAL_IMAGE=' + image)
+        if dry_run:
+            info('[dry-run] ' + str(COMPOSE_ENV) + ': ' +
+                 (PROXY_PROFILE_LINE + ', PORTAL_PORT=' + portal_port if mode == 'remote' else 'no proxy profile') +
+                 ('' if image == 'local' else ', PORTAL_IMAGE=' + image))
+            return
+        if lines:
+            content = ('\n'.join(lines) + '\n').encode('utf-8')
+            permissions = S_IMODE(state.st_mode) if state else 0o644
+            replace_managed_file(parent_fd, COMPOSE_ENV, content, 0, 0, permissions)
+        elif state:
+            with suppress(FileNotFoundError):
+                os.unlink(COMPOSE_ENV.name, dir_fd=parent_fd)
+
+
+def migrate_proxy_environment(dry_run):
+    """Update the shipped legacy proxy block in place without replacing a customized Compose file."""
+    compose = PROJECT / 'docker-compose.yml'
+    if compose.is_symlink():
+        info('Review the proxy environment in the custom Compose symlink ' + str(compose) + '.')
         return
-    if lines:
-        COMPOSE_ENV.write_text('\n'.join(lines) + '\n', encoding='utf-8')
-        os.chown(COMPOSE_ENV, 0, 0)
-        os.chmod(COMPOSE_ENV, 0o644)
-    elif COMPOSE_ENV.exists():
-        COMPOSE_ENV.unlink()
+    with directory_fd(PROJECT) as parent_fd:
+        contents, state = read_deployment_file(parent_fd, compose)
+        proxy = re.search(r'(?m)^  proxy:[ \t]*\n(?:    [^\n]*\n|[ \t]*\n)*', contents)
+        if not proxy:
+            return
+        block = proxy.group(0)
+        previous = ('    env_file: portal.env\n'
+                    '    environment:\n'
+                    '      NGINX_ENVSUBST_FILTER: "^PORTAL_PORT$"\n')
+        if block.count(previous) == 1:
+            if dry_run:
+                info('[dry-run] update the bundled nginx service to receive only its port and proxy settings')
+                return
+            updated = ('    environment:\n'
+                       '      PORTAL_PORT: "${PORTAL_PORT:-8080}"\n'
+                       '      NGINX_ENVSUBST_FILTER: "^PORTAL_PORT$"\n')
+            contents = contents[:proxy.start()] + block.replace(previous, updated, 1) + contents[proxy.end():]
+            replace_managed_file(parent_fd, compose, contents.encode('utf-8'), state.st_uid, state.st_gid,
+                                 S_IMODE(state.st_mode))
+            info('Updated the bundled nginx service to receive only its port and proxy settings.')
+        elif re.search(r'(?m)^    env_file:', block):
+            info('Review the custom proxy env_file in ' + str(compose) +
+                 '. Pass only PORTAL_PORT and nginx settings to the proxy before exposing it.')
 
 
 def certificate_names(settings):
@@ -1145,12 +1395,15 @@ def main():
         raise InstallError('Port ' + str(plan['port']) + ' on ' + plan['listen_ip'] + ' is already used by another program.')
 
     portal_image_pulled = prepare_deployment_files(image, args.dry_run)
+    migrate_proxy_environment(args.dry_run)
     if mode == 'remote':
         prepare_certificate(proxy_settings, args.dry_run, bool(settings.get('GATEWAY_PUBLIC_DOMAIN')))
     if plan:
         plan['tls'] = prepare_enrollment_tls(plan, args.dry_run)
     write_settings(settings, args.dry_run)
-    write_compose_env(mode, image, args.dry_run)
+    write_compose_env(mode, image, settings['PORTAL_PORT'], args.dry_run)
+    # Compose gives shell variables precedence over .env. Use the same port for both services.
+    os.environ['PORTAL_PORT'] = settings['PORTAL_PORT']
     if plan:
         if plan['relay_setup']:
             setup_relay(args.dry_run)

@@ -73,6 +73,26 @@ test('failed migration rolls back records, addresses and the initialization mark
     assert.equal(registry.get('another'), undefined);
 });
 
+test('upgrading public IP reports preserves legacy addresses and persists observation times', t => {
+    const { registry, store } = fixture(t);
+    const original = { ...gateway(), publicIpv4: '8.8.8.8', publicIpv6: null, webCertificateFingerprint: null };
+    registry.add(original);
+    store.db.exec(`
+        ALTER TABLE gateways DROP COLUMN public_ipv4_observed_at;
+        ALTER TABLE gateways DROP COLUMN public_ipv6_observed_at;
+        PRAGMA user_version = 3;
+    `);
+    store.db.close();
+    store.db = openDatabase(store.directory).db;
+    const upgraded = new GatewayRegistry(store.db);
+    assert.deepEqual(upgraded.get('lab'), original);
+    const observed = { ...original, publicIpv4ObservedAt: Date.now() };
+    upgraded.replace(observed);
+    store.db.close();
+    store.db = openDatabase(store.directory).db;
+    assert.deepEqual(new GatewayRegistry(store.db).get('lab'), observed);
+});
+
 test('database search is bounded, literal, stable and refreshed by identity, label and address changes', t => {
     const { registry, file } = fixture(t);
     const rows = Array.from({ length: 125 }, (_, i) => gateway('gateway-' + String(i).padStart(3, '0'), 10000 + i * 3));

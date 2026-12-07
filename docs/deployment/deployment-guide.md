@@ -41,6 +41,8 @@ The badges in the **Status** column:
 
 ## 3. Before you deploy a gateway
 
+For portal and relay host setup, follow the administrator guide. The installer applies permissions to validated files in `data/` and `config/` and checks relay SSH files without following symbolic links. Use the `tunnel` account for manual edits to relay key files. The bundled Nginx proxy receives only `PORTAL_PORT` and its own settings. [Administrator guide](../admin/admin-guide.md)
+
 Check the following:
 
 - [ ] **Bundle.** You have the enrollment bundle from the portal administrators (`automatic-enroll.sh` for the global rollout, or `<gateway>-enroll.sh` for a single gateway), and it hasn't expired. Global bundles are valid for 1–90 days.

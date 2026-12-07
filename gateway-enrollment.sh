@@ -294,6 +294,31 @@ reported_hostname() {
     if valid_hostname "$value"; then printf '%s' "$value"; fi
 }
 
+signal_owned_child() {
+    case "$1" in ''|*[!0-9]*) return 0 ;; esac
+    [ -n "$2" ] || return 0
+    # A remembered PID may already belong to a different process after the child exits.
+    {
+        while read -r field value _; do
+            case "$field:$value" in
+                State:Z|State:X|State:x) return 0 ;;
+                PPid:*)
+                    if [ "$value" = "$2" ]; then kill "${3:--TERM}" "$1" || true; fi
+                    return 0
+                    ;;
+            esac
+        done < "/proc/$1/status"
+    } 2>/dev/null || true
+}
+
+stop_child() {
+    [ -n "$1" ] || return 0
+    if { read -r owner_pid _ < /proc/self/stat; } 2>/dev/null; then
+        signal_owned_child "$1" "$owner_pid"
+        wait "$1" 2>/dev/null || true
+    fi
+}
+
 # Gaia's SSL port is authoritative when available. Probe only the local UI,
 # and use a small candidate list on gateways without the Gaia setting.
 bounded_command() (
@@ -303,21 +328,21 @@ bounded_command() (
         exec timeout -k 1 "$seconds" "$@"
     fi
 
+    { read -r command_owner _ < /proc/self/stat; } 2>/dev/null || return 1
     "$@" </dev/null &
     command_pid=$!
     (
         sleep "$seconds" &
         timer_pid=$!
-        trap 'kill "$timer_pid" 2>/dev/null || true; exit 0' HUP INT TERM
+        trap 'stop_child "$timer_pid"; exit 0' HUP INT TERM
         wait "$timer_pid" || exit 0
-        kill -KILL "$command_pid" 2>/dev/null || true
+        signal_owned_child "$command_pid" "$command_owner" -KILL
     ) &
     watchdog_pid=$!
-    trap 'kill -KILL "$command_pid" 2>/dev/null || true; kill "$watchdog_pid" 2>/dev/null || true; exit 143' HUP INT TERM
+    trap 'signal_owned_child "$command_pid" "$command_owner" -KILL; stop_child "$watchdog_pid"; exit 143' HUP INT TERM
     result=0
     wait "$command_pid" || result=$?
-    kill "$watchdog_pid" 2>/dev/null || true
-    wait "$watchdog_pid" 2>/dev/null || true
+    stop_child "$watchdog_pid"
     exit "$result"
 )
 
@@ -502,7 +527,7 @@ automatic_enrollment_fields() {
 
 report_gateway_identity() {
     report_sleep_pid=
-    trap 'if [ -n "$report_sleep_pid" ]; then kill "$report_sleep_pid" 2>/dev/null || true; fi; exit 0' HUP INT TERM
+    trap 'stop_child "$report_sleep_pid"; exit 0' HUP INT TERM
     while :; do
         current_hostname=$(reported_hostname)
         current_https=$(https_identity_fields)
@@ -519,57 +544,119 @@ report_gateway_identity() {
     done
 }
 
-report_public_ips() {
-    report_sleep_pid=
-    trap 'if [ -n "$report_sleep_pid" ]; then kill "$report_sleep_pid" 2>/dev/null || true; fi; exit 0' HUP INT TERM
-    if ! public_ip_lookup_enabled; then
-        printf '%s\n' ',"publicIpv4":null,"publicIpv6":null' > "$run_dir/public-ip.pending"
-        mv -f -- "$run_dir/public-ip.pending" "$run_dir/public-ip.fields"
-        return 0
-    fi
+wait_for_public_ip_refresh() {
+    bounded_command "$1" sh -c 'IFS= read -r event <&8 && printf "%s" "$event"' 2>/dev/null
+}
 
+public_ip_retry_time() {
+    if { read -r uptime _ < /proc/uptime; } 2>/dev/null; then
+        printf '%s' "${uptime%%.*}"
+    else
+        date +%s
+    fi
+}
+
+public_ip_observation_time() {
+    observed_at=$(date +%s000 2>/dev/null) || return 0
+    case "$observed_at" in ''|0*|*[!0-9]*) return 0 ;; esac
+    printf '%s' "$observed_at"
+}
+
+report_public_ips() {
     ipv4=
     ipv6=
-    ipv4_in=0
-    ipv6_in=0
+    ipv4_observed=
+    ipv6_observed=
+    ipv4_due=0
+    ipv6_due=0
+    previous_fields=
     while :; do
-        previous_ipv4=$ipv4
-        previous_ipv6=$ipv6
-        # A failed lookup keeps the last successful address and retries just that family.
-        if [ "$ipv4_in" -eq 0 ]; then
+        now=$(public_ip_retry_time)
+        if [ "$now" -ge "$ipv4_due" ]; then
             candidate=$(public_ip_address 4)
-            ipv4_in=30
+            finished=$(public_ip_retry_time)
+            ipv4_retry=$((finished + 30))
+            ipv4_due=$ipv4_retry
             if [ -n "$candidate" ]; then
                 ipv4=$candidate
-                ipv4_in=300
+                ipv4_observed=$(public_ip_observation_time)
+                ipv4_due=$((finished + 300))
             fi
         fi
-        if [ "$ipv6_in" -eq 0 ]; then
+        now=$(public_ip_retry_time)
+        if [ "$now" -ge "$ipv6_due" ]; then
             candidate=$(public_ip_address 6)
-            ipv6_in=30
+            finished=$(public_ip_retry_time)
+            ipv6_retry=$((finished + 30))
+            ipv6_due=$ipv6_retry
             if [ -n "$candidate" ]; then
                 ipv6=$candidate
-                ipv6_in=300
+                ipv6_observed=$(public_ip_observation_time)
+                ipv6_due=$((finished + 300))
             fi
         fi
-        if [ "$ipv4" != "$previous_ipv4" ] || [ "$ipv6" != "$previous_ipv6" ]; then
-            {
-                if [ -n "$ipv4" ]; then printf ',"publicIpv4":"%s"' "$ipv4"; fi
-                if [ -n "$ipv6" ]; then printf ',"publicIpv6":"%s"' "$ipv6"; fi
-                printf '\n'
-            } > "$run_dir/public-ip.pending"
+        fields=$(if [ -n "$ipv4" ]; then printf ',"publicIpv4":"%s"' "$ipv4"; fi
+            if [ -n "$ipv6" ]; then printf ',"publicIpv6":"%s"' "$ipv6"; fi
+            printf '\n'
+            if [ -n "$ipv4_observed" ]; then printf ',"publicIpv4ObservedAt":%s' "$ipv4_observed"; fi
+            if [ -n "$ipv6_observed" ]; then printf ',"publicIpv6ObservedAt":%s' "$ipv6_observed"; fi)
+        if [ "$fields" != "$previous_fields" ]; then
+            printf '%s\n' "$fields" > "$run_dir/public-ip.pending"
             mv -f -- "$run_dir/public-ip.pending" "$run_dir/public-ip.fields"
+            previous_fields=$fields
         fi
 
-        delay=$ipv4_in
-        if [ "$ipv6_in" -lt "$delay" ]; then delay=$ipv6_in; fi
-        sleep "$delay" &
-        report_sleep_pid=$!
-        wait "$report_sleep_pid"
-        report_sleep_pid=
-        ipv4_in=$((ipv4_in - delay))
-        ipv6_in=$((ipv6_in - delay))
+        due=$ipv4_due
+        if [ "$ipv6_due" -lt "$due" ]; then due=$ipv6_due; fi
+        delay=$((due - $(public_ip_retry_time)))
+        if [ "$delay" -le 0 ]; then continue; fi
+        if event=$(wait_for_public_ip_refresh "$delay"); then
+            [ "$event" = refresh ] || return 0
+            # A confirmed tunnel can advance a lookup while respecting each family's retry limit.
+            ipv4_due=$ipv4_retry
+            ipv6_due=$ipv6_retry
+        else
+            wait_status=$?
+            case "$wait_status" in 124|137) ;; *) return "$wait_status" ;; esac
+        fi
     done
+}
+
+start_public_ip_reporter() {
+    public_ip_lookup_enabled || return 0
+    # Keep both ends open in the parent so shutdown never blocks on a reporter that exited.
+    mkfifo -- "$run_dir/public-ip-stop" || return 0
+    exec 9<> "$run_dir/public-ip-stop"
+    exec 8< "$run_dir/public-ip-stop"
+    rm -f -- "$run_dir/public-ip-stop"
+    # The reporter holds only a reader. If the parent exits, it wakes on EOF.
+    (
+        exec 9>&-
+        report_public_ips
+    ) &
+    public_ip_pid=$!
+    exec 8<&-
+}
+
+stop_public_ip_reporter() {
+    if [ -n "$public_ip_pid" ]; then
+        printf 'stop\n' >&9
+        exec 9>&-
+        wait "$public_ip_pid" 2>/dev/null || true
+        public_ip_pid=
+    fi
+}
+
+confirm_ssh_forwards() {
+    waited=0
+    while [ ! -S "$ssh_control_socket" ]; do
+        [ "$waited" -lt 10 ] && kill -0 "$connection_pid" 2>/dev/null || return 1
+        sleep 1
+        waited=$((waited + 1))
+    done
+    bounded_command 10 ssh -F /dev/null -S "$ssh_control_socket" -O forward \
+        -R "127.0.0.1:$web_tunnel_port:127.0.0.1:$web_port" \
+        -R "127.0.0.1:$ssh_tunnel_port:127.0.0.1:22" -- "$relay"
 }
 
 enroll_gateway() {
@@ -668,29 +755,33 @@ lease_status() {
         if [ -n "$gateway_hostname" ]; then body="$body,\"hostname\":\"$gateway_hostname\""; fi
         body="$body$gateway_https"
     fi
+    public_ip_fields=
+    public_ip_observations=
     if [ -f "$run_dir/public-ip.fields" ]; then
-        IFS= read -r public_ip_fields < "$run_dir/public-ip.fields" || return 1
-        body="$body$public_ip_fields"
+        {
+            IFS= read -r public_ip_fields || return 1
+            IFS= read -r public_ip_observations || true
+        } < "$run_dir/public-ip.fields"
     fi
     body="$body,\"tunnelWebPort\":$tunnel_web_port"
     interface_ip=$(reported_interface_ip)
-    lease_body=$body
-    if [ -n "$interface_ip" ]; then lease_body="$lease_body,\"interfaceIp\":\"$interface_ip\""; fi
-    status=$(gateway_api '/lease' /dev/null --data-binary "$lease_body}") || return 1
-    if [ "$status" = 400 ] && [ -n "$interface_ip" ]; then
-        # Older portals reject the new field but can still process the other reports.
-        status=$(gateway_api '/lease' /dev/null --data-binary "$body}") || return 1
-    fi
-    if [ "$status" = 400 ]; then
-        gateway_api '/lease' /dev/null --data-binary "$enrollment_json"
-    else
-        printf '%s' "$status"
-    fi
+    interface_field=
+    if [ -n "$interface_ip" ]; then interface_field=",\"interfaceIp\":\"$interface_ip\""; fi
+    # Older portals can reject newer optional fields. Keep other telemetry in each fallback.
+    last_report=unused
+    for report in "$interface_field$public_ip_fields$public_ip_observations" "$interface_field$public_ip_fields" \
+        "$interface_field" "$public_ip_fields" ''; do
+        if [ "$report" = "$last_report" ]; then continue; fi
+        status=$(gateway_api '/lease' /dev/null --data-binary "$body$report}") || return 1
+        if [ "$status" != 400 ]; then printf '%s' "$status"; return 0; fi
+        last_report=$report
+    done
+    gateway_api '/lease' /dev/null --data-binary "$enrollment_json"
 }
 
 watch_lease() {
     sleep_pid=
-    trap 'if [ -n "$sleep_pid" ]; then kill "$sleep_pid" 2>/dev/null || true; fi; exit 0' HUP INT TERM
+    trap 'stop_child "$sleep_pid"; exit 0' HUP INT TERM
     missed=0
     while :; do
         sleep 15 &
@@ -703,13 +794,13 @@ watch_lease() {
             409)
                 printf '%s\n' 'Gateway HTTPS port changed. Refreshing the tunnel invitation.' >&2
                 : > "$run_dir/refresh-invite"
-                kill "$1" 2>/dev/null || true
+                signal_owned_child "$1" "$self_pid"
                 return
                 ;;
             401|403|410)
                 printf '%s\n' 'Gateway enrollment revoked or rejected. Disconnecting.' >&2
                 : > "$run_dir/revoked"
-                kill "$1" 2>/dev/null || true
+                signal_owned_child "$1" "$self_pid"
                 return
                 ;;
             *)
@@ -717,7 +808,7 @@ watch_lease() {
                 if [ "$missed" -ge 3 ]; then
                     printf '%s\n' 'Gateway lease could not be verified. Disconnecting until it is available.' >&2
                     : > "$run_dir/lease-unavailable"
-                    kill "$1" 2>/dev/null || true
+                    signal_owned_child "$1" "$self_pid"
                     return
                 fi
                 ;;
@@ -726,12 +817,8 @@ watch_lease() {
 }
 
 stop_enrolled_children() {
-    for child in "$lease_pid" "$connection_pid" "$public_ip_pid"; do
-        if [ -n "$child" ]; then
-            kill "$child" 2>/dev/null || true
-            wait "$child" 2>/dev/null || true
-        fi
-    done
+    stop_child "$lease_pid"
+    stop_child "$connection_pid"
 }
 
 # One connector per enrollment profile. Running the bundle again replaces a connector that is still running
@@ -769,12 +856,14 @@ release_connector() {
 cleanup_enrollment() {
     release_connector
     stop_enrolled_children
-    if [ -n "$identity_pid" ]; then
-        kill "$identity_pid" 2>/dev/null || true
-        wait "$identity_pid" 2>/dev/null || true
+    stop_public_ip_reporter
+    stop_child "$identity_pid"
+    if [ -n "$ssh_control_dir" ]; then
+        rm -f -- "$ssh_control_socket"
+        rmdir -- "$ssh_control_dir"
     fi
     rm -f -- "$run_dir/request.json" "$run_dir/invite" "$run_dir/revoked" "$run_dir/lease-unavailable" \
-        "$run_dir/identity.pending" "$run_dir/identity.json" "$run_dir/public-ip.pending" "$run_dir/public-ip.fields" \
+        "$run_dir/identity.pending" "$run_dir/identity.json" "$run_dir/public-ip.pending" "$run_dir/public-ip.fields" "$run_dir/public-ip-stop" \
         "$run_dir/refresh-invite" "$run_dir/assigned" "$run_dir/device.token"
     rmdir -- "$run_dir"
 }
@@ -793,9 +882,14 @@ run_enrolled() (
     lease_pid=
     identity_pid=
     public_ip_pid=
+    ssh_control_dir=
+    ssh_control_socket=
     trap cleanup_enrollment EXIT
     trap 'exit 143' HUP INT TERM
     take_over_connector "$1"
+    if ! public_ip_lookup_enabled; then
+        printf '%s\n' ',"publicIpv4":null,"publicIpv6":null' > "$run_dir/public-ip.fields"
+    fi
     gateway_hostname=$(reported_hostname)
     gateway_https=$(https_identity_fields)
     allow_global_reenrollment=true
@@ -843,19 +937,38 @@ run_enrolled() (
         if [ -z "$identity_pid" ]; then
             report_gateway_identity &
             identity_pid=$!
+            start_public_ip_reporter
+            if [ -n "$public_ip_pid" ]; then
+                # The OpenSSH socket path must fit in a Unix-domain socket address.
+                ssh_control_dir=$(mktemp -d /tmp/gateway-ssh.XXXXXXXX) || ssh_control_dir=
+                if [ -n "$ssh_control_dir" ]; then ssh_control_socket=$ssh_control_dir/control; fi
+            fi
         fi
-        connect_transport --once &
+        (
+            exec 9>&-
+            export GATEWAY_SSH_CONTROL_SOCKET="$ssh_control_socket"
+            connect_transport --once
+        ) &
         connection_pid=$!
-        report_public_ips &
-        public_ip_pid=$!
-        watch_lease "$connection_pid" &
+        (
+            exec 9>&-
+            watch_lease "$connection_pid"
+        ) &
         lease_pid=$!
         result=0
+        if [ -n "$ssh_control_socket" ]; then
+            if confirm_ssh_forwards; then
+                printf 'refresh\n' >&9
+            else
+                result=255
+                signal_owned_child "$connection_pid" "$self_pid"
+            fi
+        fi
         wait "$connection_pid" || result=$?
         connection_pid=
         stop_enrolled_children
         lease_pid=
-        public_ip_pid=
+        if [ -n "$ssh_control_socket" ]; then rm -f -- "$ssh_control_socket"; fi
         [ ! -f "$run_dir/revoked" ] || exit 2
         if [ -f "$run_dir/refresh-invite" ]; then
             rm -f -- "$run_dir/refresh-invite"

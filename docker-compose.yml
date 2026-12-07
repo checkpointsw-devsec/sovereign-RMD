@@ -48,8 +48,8 @@ services:
       - portal
     network_mode: host
     restart: unless-stopped
-    env_file: portal.env
     environment:
+      PORTAL_PORT: "${PORTAL_PORT:-8080}"
       NGINX_ENVSUBST_FILTER: "^PORTAL_PORT$"
       NGINX_ENTRYPOINT_QUIET_LOGS: "1"
     read_only: true

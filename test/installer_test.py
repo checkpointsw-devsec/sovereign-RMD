@@ -2,6 +2,7 @@ import argparse
 import contextlib
 import importlib.util
 import io
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -46,6 +47,50 @@ class InstallerSettingsTest(unittest.TestCase):
                 self.assertNotIn('PORTAL_PUBLIC_ORIGIN', updated)
                 self.assertNotIn('GATEWAY_API_PORT', updated)
                 self.assertEqual(updated['GATEWAY_ENROLLMENT_DISABLED'], 'true')
+
+    def test_compose_env_keeps_a_custom_proxy_port_and_unmanaged_settings(self):
+        with tempfile.TemporaryDirectory() as work:
+            compose_env = Path(work) / '.env'
+            original = '# Local settings\nPROJECT_SETTING=keep\nPORTAL_PORT = 8080\n'
+            compose_env.write_text(original, encoding='utf-8')
+            compose_env.chmod(0o600)
+            with mock.patch.object(installer, 'COMPOSE_ENV', compose_env), mock.patch.object(installer.os, 'fchown'), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                installer.write_compose_env('remote', 'local', '8097', True)
+                self.assertIn('PORTAL_PORT=8097', output.getvalue())
+                self.assertEqual(compose_env.read_text(encoding='utf-8'), original)
+                installer.write_compose_env('remote', 'local', '8097', False)
+                self.assertEqual(compose_env.read_text(encoding='utf-8'),
+                                 '# Local settings\nPROJECT_SETTING=keep\nCOMPOSE_PROFILES=proxy\nPORTAL_PORT=8097\n')
+                self.assertEqual(compose_env.stat().st_mode & 0o777, 0o600)
+                installer.write_compose_env('local', 'local', '8097', False)
+                self.assertEqual(compose_env.read_text(encoding='utf-8'), '# Local settings\nPROJECT_SETTING=keep\n')
+
+    def test_migrates_the_stock_legacy_proxy_environment_only(self):
+        compose_text = (PROJECT / 'docker-compose.yml').read_text(encoding='utf-8')
+        marker = '    environment:\n      PORTAL_PORT: "${PORTAL_PORT:-8080}"\n'
+        self.assertIn(marker, compose_text)
+        legacy = compose_text.replace(marker, '    env_file: portal.env\n    environment:\n')
+        with tempfile.TemporaryDirectory() as work:
+            project = Path(work)
+            compose = project / 'docker-compose.yml'
+            compose.write_text('# Keep custom comments\n' + legacy, encoding='utf-8')
+            compose.chmod(0o640)
+            with mock.patch.object(installer, 'PROJECT', project), mock.patch.object(installer.os, 'fchown'), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                installer.migrate_proxy_environment(True)
+                self.assertEqual(compose.read_text(encoding='utf-8'), '# Keep custom comments\n' + legacy)
+                installer.migrate_proxy_environment(False)
+                installer.migrate_proxy_environment(False)
+                self.assertEqual(compose.read_text(encoding='utf-8'), '# Keep custom comments\n' + compose_text)
+                self.assertEqual(compose.stat().st_mode & 0o777, 0o640)
+                self.assertEqual(output.getvalue().count('Updated the bundled nginx service'), 1)
+                custom = legacy.replace('    env_file: portal.env\n    environment:',
+                                        '    env_file: [portal.env]\n    environment:')
+                compose.write_text(custom, encoding='utf-8')
+                installer.migrate_proxy_environment(False)
+                self.assertEqual(compose.read_text(encoding='utf-8'), custom)
+                self.assertIn('Review the custom proxy env_file', output.getvalue())
 
     def test_enrollment_defaults_to_8443_and_keeps_a_configured_port(self):
         options = ['install-portal.py', '--mode', 'remote', '--public-origin', 'https://portal.example.test',
@@ -139,7 +184,7 @@ class StandaloneInstallerTest(unittest.TestCase):
         self.assertEqual(list(self.project.iterdir()), [])
 
 
-@unittest.skipUnless(shutil.which('openssl'), 'OpenSSL is required')
+@unittest.skipUnless(shutil.which('openssl') and hasattr(os, 'O_PATH'), 'Linux and OpenSSL are required')
 class InstallerEnrollmentTlsTest(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
@@ -149,14 +194,18 @@ class InstallerEnrollmentTlsTest(unittest.TestCase):
         self.config = self.project / 'config'
         self.tls = self.data / 'tls'
         self.ca = self.tls / 'enrollment-ca.crt'
-        self.ca_key = self.tls / 'enrollment-ca.key'
+        self.ca_key = self.config / 'enrollment-ca.key'
         self.cert = self.tls / 'enrollment.crt'
         self.key = self.tls / 'enrollment.key'
         patches = mock.patch.multiple(installer, PROJECT=self.project, DATA=self.data, CONFIG=self.config,
                                       TLS_DIR=self.tls, ENROLL_CA_CERT=self.ca, ENROLL_CA_KEY=self.ca_key,
+                                      LEGACY_ENROLL_CA_KEY=self.tls / 'enrollment-ca.key',
                                       ENROLL_CERT=self.cert, ENROLL_KEY=self.key)
         patches.start()
         self.addCleanup(patches.stop)
+        ownership = mock.patch.object(installer.os, 'fchown')
+        ownership.start()
+        self.addCleanup(ownership.stop)
         output = contextlib.redirect_stdout(io.StringIO())
         output.__enter__()
         self.addCleanup(output.__exit__, None, None, None)
@@ -178,6 +227,8 @@ class InstallerEnrollmentTlsTest(unittest.TestCase):
         self.assertNotEqual(self.cert.read_bytes(), original)
         self.assertEqual(self.key.read_bytes(), private_key)
         installer.openssl(['verify', '-verify_ip', second['listen_ip'], '-trusted', self.ca, self.cert])
+        self.assertEqual(self.ca_key.stat().st_mode & 0o777, 0o600)
+        self.assertFalse((self.tls / 'enrollment-ca.key').exists())
 
     def test_renews_expired_installer_certificate_for_same_ip(self):
         address = '192.0.2.10'
@@ -215,6 +266,110 @@ class InstallerEnrollmentTlsTest(unittest.TestCase):
             installer.prepare_enrollment_tls({'listen_ip': '192.0.2.11', 'current_tls': current}, False)
         self.assertEqual(certificate.read_bytes(), original)
         self.assertFalse(self.tls.exists())
+
+
+@unittest.skipUnless(hasattr(os, 'O_PATH'), 'Linux descriptor operations are required')
+class InstallerManagedFilesTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.data = self.root / 'data'
+        self.config = self.root / 'config'
+        self.ca_key = self.config / 'enrollment-ca.key'
+        self.legacy_ca_key = self.data / 'tls' / 'enrollment-ca.key'
+        self.ssh = self.root / '.ssh'
+        self.ssh.mkdir()
+        self.key = 'ssh-ed25519 YWJj gateway-access-portal'
+        self.account = mock.Mock(pw_dir=str(self.root), pw_uid=os.geteuid(), pw_gid=os.getegid())
+        for patcher in (mock.patch.multiple(installer, DATA=self.data, CONFIG=self.config,
+                                            ENROLL_CA_KEY=self.ca_key, LEGACY_ENROLL_CA_KEY=self.legacy_ca_key),
+                        mock.patch.object(installer.os, 'fchown'),
+                        mock.patch.object(installer.pwd, 'getpwnam', return_value=self.account)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        output = contextlib.redirect_stdout(io.StringIO())
+        output.__enter__()
+        self.addCleanup(output.__exit__, None, None, None)
+
+    def test_repairs_permissions_and_migrates_ca_on_an_ordinary_rerun(self):
+        self.legacy_ca_key.parent.mkdir(parents=True)
+        self.legacy_ca_key.write_bytes(b'old issuer key')
+        self.legacy_ca_key.chmod(0o600)
+        database = self.data / 'portal.sqlite3'
+        database.touch(mode=0o644)
+        installer.prepare_folders(False)
+        installer.prepare_folders(False)
+        self.assertEqual(self.ca_key.read_bytes(), b'old issuer key')
+        self.assertEqual(self.ca_key.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(self.legacy_ca_key.exists())
+        self.assertEqual(database.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.data.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(self.config.stat().st_mode & 0o777, 0o750)
+
+    def test_permission_repair_rejects_nonregular_and_linked_data_entries(self):
+        self.data.mkdir()
+        foreign = self.root / 'external'
+        foreign.write_bytes(b'unrelated file')
+        foreign.chmod(0o644)
+        candidate = self.data / 'entry'
+        for name, make_entry in (('symbolic link', lambda: candidate.symlink_to(foreign)),
+                                 ('hard link', lambda: os.link(foreign, candidate)),
+                                 ('FIFO', lambda: os.mkfifo(candidate))):
+            with self.subTest(entry=name):
+                make_entry()
+                with self.assertRaisesRegex(installer.InstallError, 'regular file with one link'):
+                    installer.prepare_folders(False)
+                candidate.unlink()
+                self.assertEqual(foreign.read_bytes(), b'unrelated file')
+                self.assertEqual(foreign.stat().st_mode & 0o777, 0o644)
+
+    def test_permission_repair_keeps_the_open_inode_after_a_path_swap(self):
+        self.data.mkdir()
+        candidate = self.data / 'entry'
+        moved = self.root / 'moved-entry'
+        foreign = self.root / 'external'
+        for path in (candidate, foreign):
+            path.touch()
+            path.chmod(0o644)
+        initial = candidate.stat()
+
+        def swap_before_chown(fd, _owner, _group):
+            state = os.fstat(fd)
+            if (state.st_dev, state.st_ino) == (initial.st_dev, initial.st_ino):
+                candidate.rename(moved)
+                candidate.symlink_to(foreign)
+
+        with mock.patch.object(installer.os, 'fchown', side_effect=swap_before_chown):
+            installer.prepare_folders(False)
+
+        self.assertTrue(candidate.is_symlink())
+        self.assertEqual(moved.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(foreign.stat().st_mode & 0o777, 0o644)
+
+    def test_relay_key_update_rejects_symlinked_lock_and_authorized_keys(self):
+        foreign = self.root / 'external'
+        foreign.write_bytes(b'unrelated file')
+        foreign.chmod(0o644)
+        for name in ('.gateway-enrollment.lock', 'authorized_keys'):
+            target = self.ssh / name
+            target.symlink_to(foreign)
+            with self.assertRaisesRegex(installer.InstallError, 'regular file with one link'):
+                installer.authorize_portal_key(self.key, '192.0.2.10')
+            target.unlink()
+            self.assertEqual(foreign.read_bytes(), b'unrelated file')
+            self.assertEqual(foreign.stat().st_mode & 0o777, 0o644)
+
+    def test_relay_key_update_preserves_gateway_keys_and_is_idempotent(self):
+        keys = self.ssh / 'authorized_keys'
+        keys.write_text('# Keep the existing gateway entry\n', encoding='utf-8')
+        self.assertTrue(installer.authorize_portal_key(self.key, '192.0.2.10'))
+        lines = keys.read_text(encoding='utf-8').splitlines()
+        self.assertEqual(lines[0], '# Keep the existing gateway entry')
+        self.assertTrue(lines[1].endswith(self.key))
+        self.assertEqual(keys.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(installer.authorize_portal_key(self.key, '192.0.2.10'))
+        self.assertEqual(keys.read_text(encoding='utf-8').splitlines(), lines)
 
 
 class ShellSourcesTest(unittest.TestCase):

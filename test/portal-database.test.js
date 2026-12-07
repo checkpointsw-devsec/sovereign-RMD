@@ -72,6 +72,12 @@ test('enrollment import validates TLS, encrypts relay credential, and generator 
     assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM enrollment_settings').get().count, 0);
     assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM enrollment_profiles').get().count, 0);
     config.tlsKeyFile = key;
+    config.gateways.LAB = { name: 'Conflicting lab' };
+    fs.writeFileSync(file, JSON.stringify(config));
+    await assert.rejects(importEnrollment(store, file), /unique regardless of case/);
+    assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM enrollment_settings').get().count, 0);
+    assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM enrollment_profiles').get().count, 0);
+    delete config.gateways.LAB;
     fs.writeFileSync(file, JSON.stringify(config));
     assert.equal(await importEnrollment(store, file), 1);
     await assert.rejects(importEnrollment(store, file), /already exist/);

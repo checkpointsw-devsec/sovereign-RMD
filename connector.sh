@@ -105,11 +105,15 @@ run_ssh() {
         set -- -o "UserKnownHostsFile=\"$ssh_known_hosts\"" -o GlobalKnownHostsFile=/dev/null \
             -o "HostKeyAlias=${relay##*@}" -o VerifyHostKeyDNS=no -o UpdateHostKeys=no "$@"
     fi
+    # Enrollment requests both forwards through its private control socket to confirm setup.
+    if [ -n "${GATEWAY_SSH_CONTROL_SOCKET:-}" ]; then
+        set -- -M -S "$GATEWAY_SSH_CONTROL_SOCKET" -o ControlPersist=no "$@"
+    else
+        set -- -R "127.0.0.1:$web_listener:127.0.0.1:$https_port" -R "127.0.0.1:$ssh_listener:127.0.0.1:22" "$@"
+    fi
     exec ssh -NT -o BatchMode=yes -o StrictHostKeyChecking=yes \
         -o ExitOnForwardFailure=yes -o ConnectTimeout=10 \
-        -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
-        -R "127.0.0.1:$web_listener:127.0.0.1:$https_port" \
-        -R "127.0.0.1:$ssh_listener:127.0.0.1:22" "$@" -- "$relay"
+        -o ServerAliveInterval=20 -o ServerAliveCountMax=3 "$@" -- "$relay"
 }
 
 post_address() {

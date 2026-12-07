@@ -305,12 +305,12 @@ test('revoked gateway restoration requires device proof and successful relay upd
         fs.rmSync(directory, { recursive: true, force: true });
     });
     const ports = [];
-    for (let index = 0; index < 3; index++) {
+    for (let index = 0; index < 6; index++) {
         const probe = net.createServer();
         ports.push(await listen(probe));
         await new Promise(resolve => probe.close(resolve));
     }
-    const [port, enrollmentPort, browserStart] = ports;
+    const [port, enrollmentPort, browserStart, legacyBrowserPort, legacyWebPort, legacySshPort] = ports;
     const hostKey = path.join(directory, 'relay.pub');
     const publicKey = fs.readFileSync(require.resolve('ssh2/test/fixtures/keyParser/openssh_new_ed25519.pub'), 'utf8')
         .trim().split(/\s+/).slice(0, 2).join(' ');
@@ -324,11 +324,22 @@ test('revoked gateway restoration requires device proof and successful relay upd
         }
     });
     const registry = path.join(directory, 'missing.json');
-    new GatewayRegistry(store.db).initialize(registry, () => {});
+    const registryStore = new GatewayRegistry(store.db);
+    registryStore.initialize(registry, () => {});
     const globalSecret = 'a'.repeat(64);
     const deviceSecret = 'b'.repeat(64);
     const renewedSecret = 'c'.repeat(64);
     const digest = value => createHash('sha256').update(value).digest('hex');
+    const legacyId = 'Legacy-Lab';
+    const aliasId = legacyId.toLowerCase();
+    const legacySecret = 'e'.repeat(64);
+    const aliasSecret = 'f'.repeat(64);
+    saveProfile(store.db, legacyId, { tokenHash: digest(legacySecret) });
+    // Before case checks were added, multiple profiles could use the same ID with different casing.
+    store.db.prepare('INSERT INTO enrollment_profiles (id, token_hash) VALUES (?, ?)').run(aliasId, digest(aliasSecret));
+    registryStore.add({ id: legacyId, name: 'Legacy lab', webHost: 'localhost', webPort: 443,
+        browserPort: legacyBrowserPort, webTunnelPort: legacyWebPort, sshTunnelPort: legacySshPort,
+        sshFingerprint: 'SHA256:' + 'D'.repeat(43), relayBinding: {}, revoked: false });
     store.db.prepare('UPDATE automatic_enrollment SET token_hash = ? WHERE id = 1').run(digest(globalSecret));
     const failRelay = path.join(directory, 'fail-relay');
     const bootstrap = `
@@ -385,6 +396,13 @@ test('revoked gateway restoration requires device proof and successful relay upd
         req.on('error', reject);
         req.end(JSON.stringify(body));
     });
+    const legacyAddress = store.db.prepare('SELECT ip FROM gateway_addresses WHERE gateway_id = ?');
+    assert.equal((await enroll('/lease', aliasSecret, { id: aliasId, interfaceIp: '192.168.10.82' })).status, 404);
+    assert.equal((await enroll('/unregister', aliasSecret, { id: aliasId })).status, 404);
+    assert.equal(legacyAddress.get(legacyId), undefined);
+    assert.equal(registryStore.get(legacyId).revoked, false);
+    assert.equal((await enroll('/lease', legacySecret, { id: legacyId, interfaceIp: '192.168.10.83' })).status, 204);
+    assert.equal(legacyAddress.get(legacyId).ip, '192.168.10.83');
     const input = {
         id: 'automatic', tunnelPublicKey: publicKey,
         sshFingerprint: 'SHA256:' + 'A'.repeat(43), deviceSecret,
@@ -408,6 +426,14 @@ test('revoked gateway restoration requires device proof and successful relay upd
     });
     assert.equal(login.status, 303);
     const cookie = login.headers['set-cookie'][0].split(';')[0];
+    const deleteAlias = await request(port, 'localhost:' + port, '/enrollment-profiles', {
+        method: 'POST', headers: { Cookie: cookie, Origin: 'http://localhost:' + port },
+        body: new URLSearchParams({ action: 'delete', id: aliasId }).toString()
+    });
+    assert.equal(deleteAlias.status, 303);
+    const storedProfile = store.db.prepare('SELECT id FROM enrollment_profiles WHERE id = ?');
+    assert.equal(storedProfile.get(aliasId), undefined);
+    assert.equal(storedProfile.get(legacyId).id, legacyId);
     const launch = await request(port, 'localhost:' + port, '/web?id=' + id, {
         method: 'POST', headers: { Cookie: cookie, Origin: 'http://localhost:' + port }
     });
@@ -429,6 +455,45 @@ test('revoked gateway restoration requires device proof and successful relay upd
     const addressSearch = await request(port, 'localhost:' + port, '/?q=fd00%3A%3A82', { headers: { Cookie: cookie } });
     assert.equal(addressSearch.status, 200);
     assert.match(addressSearch.body, /<td>fd00::82<\/td>/);
+
+    const observedIpv4 = Date.now();
+    const observedIpv6 = observedIpv4 - 11 * 60000;
+    const ipv6 = '2001:4860:4860::8888';
+    assert.equal((await enroll('/lease', deviceSecret, { id, publicIpv4: '8.8.8.8', publicIpv4ObservedAt: observedIpv4 })).status, 204);
+    const mixed = await enroll('/lease', deviceSecret, { id, publicIpv4: '192.168.10.82', publicIpv4ObservedAt: observedIpv4 + 1,
+        publicIpv6: ipv6, publicIpv6ObservedAt: observedIpv6, hostname: 'branch.example.net',
+        interfaceIp: '192.168.10.84', webHttpsPort: 8443, tunnelWebPort: 443 });
+    assert.equal(mixed.status, 409, 'an invalid public address does not suppress the HTTPS port change');
+    assert.equal(record().public_ipv4, '8.8.8.8');
+    assert.equal(record().hostname, 'branch.example.net');
+    assert.equal(record().web_https_port, 8443);
+    assert.equal(address.get(id).ip, '192.168.10.84');
+    assert.equal((await enroll('/lease', deviceSecret, { id, publicIpv4: '1.1.1.1', publicIpv4ObservedAt: observedIpv4 + 120000,
+        publicIpv6: '2001:4860:4860::8844', publicIpv6ObservedAt: observedIpv6 - 1 })).status, 204);
+    assert.equal((await enroll('/lease', deviceSecret, { id, publicIpv4: '8.8.8.8',
+        publicIpv6: ipv6, publicIpv6ObservedAt: observedIpv6 })).status, 204);
+
+    const publicAddressSearch = await request(port, 'localhost:' + port, '/?q=branch.example.net', { headers: { Cookie: cookie } });
+    assert.match(publicAddressSearch.body, /<td>8\.8\.8\.8<\/td><td>2001:4860:4860::8888 <span class="muted">\(last known\)<\/span><\/td>/);
+    const reader = new ApiTokens(store.db).create('inventory reader', ['gateways'], 'admin', 30).secret;
+    const inventory = async () => {
+        const response = await request(port, 'localhost:' + port, '/api/gateways/' + id, {
+            headers: { Authorization: 'Bearer ' + reader }
+        });
+        assert.equal(response.status, 200);
+        return JSON.parse(response.body);
+    };
+    const publicAddresses = await inventory();
+    assert.equal(publicAddresses.publicIpv4ObservedAt, new Date(observedIpv4).toISOString());
+    assert.equal(publicAddresses.publicIpv4Current, true);
+    assert.equal(publicAddresses.publicIpv6ObservedAt, new Date(observedIpv6).toISOString());
+    assert.equal(publicAddresses.publicIpv6Current, false);
+    assert.equal((await enroll('/lease', deviceSecret, { id, publicIpv4: null })).status, 204);
+    const disabledIpv4 = await inventory();
+    assert.equal(disabledIpv4.publicIpv4, null);
+    assert.equal(disabledIpv4.publicIpv4ObservedAt, null);
+    assert.equal(disabledIpv4.publicIpv4Current, false);
+
     fs.writeFileSync(failRelay, '');
     assert.equal((await enroll('/unregister', deviceSecret, { id })).status, 502);
     assert.equal((await enroll('/lease', deviceSecret, { id, interfaceIp: '192.168.10.83' })).status, 410);
@@ -845,7 +910,7 @@ test('the management API covers the administrator pages with scoped tokens and a
     assert.equal(labelled.json.label, 'Lab North');
     assert.equal(labelled.json.name, 'lab gateway');
     assert.equal((await api('POST', '/api/gateways/lab/remove')).status, 409, 'removal needs an unregistered gateway');
-    assert.equal((await api('DELETE', '/api/gateways/lab')).status, 204);
+    assert.equal((await api('DELETE', '/api/gateways/LAB')).status, 204);
     assert.equal((await api('GET', '/api/gateways/lab')).json.state, 'unregistered');
     assert.equal((await api('POST', '/api/gateways/lab/remove')).status, 204);
     assert.equal((await api('GET', '/api/gateways/lab')).status, 404);
@@ -857,6 +922,10 @@ test('the management API covers the administrator pages with scoped tokens and a
     assert.equal(createdProfile.status, 201, createdProfile.body);
     assert.equal(createdProfile.json.webHost, 'depot.example.com');
     assert.equal((await api('PUT', '/api/enrollment/profiles/depot', { ...profile, name: 'Depot 2' })).json.name, 'Depot 2');
+    const caseConflict = await api('PUT', '/api/enrollment/profiles/DEPOT', { ...profile, browserPort: 23003,
+        webTunnelPort: 23004, sshTunnelPort: 23005 });
+    assert.equal(caseConflict.status, 409);
+    assert.match(caseConflict.json.error, /unique regardless of case/);
     assert.equal((await api('PUT', '/api/enrollment/profiles/other', { ...profile, webTunnelPort: 22004 })).status, 409);
     assert.equal((await api('PUT', '/api/enrollment/profiles/other', { ...profile, browserPort: '23010' })).status, 400);
     assert.deepEqual((await api('GET', '/api/enrollment/profiles')).json.profiles.map(entry => entry.id), ['depot']);
@@ -1229,7 +1298,7 @@ test('remote portal handles 10,000 registrations and 100 parallel SSH and HTTPS 
     const identitySearch = await dashboard('/?q=branch-99.example.net');
     assert.equal((identitySearch.body.match(/<td class="gateway-label">/g) || []).length, 1);
     assert.match(identitySearch.body, />Gateway 99<\/a><\/td>/);
-    assert.match(identitySearch.body, /<\/div><\/td><td>branch-99\.example\.net<\/td><td>8\.8\.8\.8<\/td>/);
+    assert.match(identitySearch.body, /<td>branch-99\.example\.net<\/td><td>8\.8\.8\.8 <span class="muted">\(last known\)<\/span><\/td>/);
     assert.match((await dashboard('/?q=branch-98.example.net')).body,
         /<td>branch-98\.example\.net<\/td><td><span class="muted">Unavailable<\/span><\/td>/);
 });
