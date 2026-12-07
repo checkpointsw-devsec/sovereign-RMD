@@ -2,6 +2,7 @@
 set -eu
 export LC_ALL=C
 umask 077
+public_ip_lookup=${GATEWAY_PUBLIC_IP_LOOKUP-https://api64.ipify.org}
 
 fail() {
     printf '%s\n' "$*" >&2
@@ -377,10 +378,13 @@ https_identity_fields() (
     done
 )
 
+public_ip_lookup_enabled() {
+    case "$public_ip_lookup" in https://?*) return 0 ;; *) return 1 ;; esac
+}
+
 public_ip_address() {
     family=$1
-    lookup=${GATEWAY_PUBLIC_IP_LOOKUP-https://api64.ipify.org}
-    case "$lookup" in https://?*) ;; *) return 0 ;; esac
+    public_ip_lookup_enabled || return 0
 
     if [ "$http_client" = curl_cli ] && [ -n "${CPDIR:-}" ] && [ -r "$CPDIR/conf/ca-bundle.crt" ]; then
         set -- --cacert "$CPDIR/conf/ca-bundle.crt"
@@ -388,7 +392,7 @@ public_ip_address() {
         set --
     fi
     address=$("$http_client" -q "-$family" --proto '=https' --noproxy '*' --fail --silent \
-        --connect-timeout 2 --max-time 3 --max-filesize 128 "$@" -- "$lookup" 2>/dev/null) || return 0
+        --connect-timeout 2 --max-time 3 --max-filesize 128 "$@" -- "$public_ip_lookup" 2>/dev/null) || return 0
 
     if [ "$family" = 4 ]; then
         case "$address" in ''|*[!0-9.]*) return 0 ;; esac
@@ -420,6 +424,26 @@ public_ip_address() {
                 printf "%s", $0
             }'
     fi
+}
+
+reported_interface_ip() {
+    command -v ip >/dev/null 2>&1 || return 0
+    case "$relay_host" in
+        *[!0-9.]*)
+            relay_addresses=$(bounded_command 2 getent ahosts "$relay_host" 2>/dev/null |
+                awk '$2 == "STREAM" && $1 ~ /^[0-9A-Fa-f:.]+$/ && !seen[$1]++ {print $1}')
+            ;;
+        *) relay_addresses=$relay_host ;;
+    esac
+    for destination in $relay_addresses; do
+        source_ip=$(ip route get "$destination" 2>/dev/null |
+            awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i + 1); exit}}')
+        case "$source_ip" in
+            ''|127.*|0.0.0.0|::|::1|*[!0-9A-Fa-f:.]*) continue ;;
+        esac
+        printf '%s' "$source_ip"
+        return 0
+    done
 }
 
 interface_identity() {
@@ -481,14 +505,10 @@ report_gateway_identity() {
     trap 'if [ -n "$report_sleep_pid" ]; then kill "$report_sleep_pid" 2>/dev/null || true; fi; exit 0' HUP INT TERM
     while :; do
         current_hostname=$(reported_hostname)
-        ipv4=$(public_ip_address 4)
-        ipv6=$(public_ip_address 6)
         current_https=$(https_identity_fields)
         {
             printf '{"id":"%s"' "$profile_id"
             if [ -n "$current_hostname" ]; then printf ',"hostname":"%s"' "$current_hostname"; fi
-            if [ -n "$ipv4" ]; then printf ',"publicIpv4":"%s"' "$ipv4"; else printf ',"publicIpv4":null'; fi
-            if [ -n "$ipv6" ]; then printf ',"publicIpv6":"%s"' "$ipv6"; else printf ',"publicIpv6":null'; fi
             printf '%s}\n' "$current_https"
         } > "$run_dir/identity.pending"
         mv -f -- "$run_dir/identity.pending" "$run_dir/identity.json"
@@ -496,6 +516,59 @@ report_gateway_identity() {
         report_sleep_pid=$!
         wait "$report_sleep_pid"
         report_sleep_pid=
+    done
+}
+
+report_public_ips() {
+    report_sleep_pid=
+    trap 'if [ -n "$report_sleep_pid" ]; then kill "$report_sleep_pid" 2>/dev/null || true; fi; exit 0' HUP INT TERM
+    if ! public_ip_lookup_enabled; then
+        printf '%s\n' ',"publicIpv4":null,"publicIpv6":null' > "$run_dir/public-ip.pending"
+        mv -f -- "$run_dir/public-ip.pending" "$run_dir/public-ip.fields"
+        return 0
+    fi
+
+    ipv4=
+    ipv6=
+    ipv4_in=0
+    ipv6_in=0
+    while :; do
+        previous_ipv4=$ipv4
+        previous_ipv6=$ipv6
+        # A failed lookup keeps the last successful address and retries just that family.
+        if [ "$ipv4_in" -eq 0 ]; then
+            candidate=$(public_ip_address 4)
+            ipv4_in=30
+            if [ -n "$candidate" ]; then
+                ipv4=$candidate
+                ipv4_in=300
+            fi
+        fi
+        if [ "$ipv6_in" -eq 0 ]; then
+            candidate=$(public_ip_address 6)
+            ipv6_in=30
+            if [ -n "$candidate" ]; then
+                ipv6=$candidate
+                ipv6_in=300
+            fi
+        fi
+        if [ "$ipv4" != "$previous_ipv4" ] || [ "$ipv6" != "$previous_ipv6" ]; then
+            {
+                if [ -n "$ipv4" ]; then printf ',"publicIpv4":"%s"' "$ipv4"; fi
+                if [ -n "$ipv6" ]; then printf ',"publicIpv6":"%s"' "$ipv6"; fi
+                printf '\n'
+            } > "$run_dir/public-ip.pending"
+            mv -f -- "$run_dir/public-ip.pending" "$run_dir/public-ip.fields"
+        fi
+
+        delay=$ipv4_in
+        if [ "$ipv6_in" -lt "$delay" ]; then delay=$ipv6_in; fi
+        sleep "$delay" &
+        report_sleep_pid=$!
+        wait "$report_sleep_pid"
+        report_sleep_pid=
+        ipv4_in=$((ipv4_in - delay))
+        ipv6_in=$((ipv6_in - delay))
     done
 }
 
@@ -595,9 +668,20 @@ lease_status() {
         if [ -n "$gateway_hostname" ]; then body="$body,\"hostname\":\"$gateway_hostname\""; fi
         body="$body$gateway_https"
     fi
-    body="$body,\"tunnelWebPort\":$tunnel_web_port}"
-    status=$(gateway_api '/lease' /dev/null --data-binary "$body") || return 1
-    if [ "$status" = 400 ] && [ "$body" != "$enrollment_json" ]; then
+    if [ -f "$run_dir/public-ip.fields" ]; then
+        IFS= read -r public_ip_fields < "$run_dir/public-ip.fields" || return 1
+        body="$body$public_ip_fields"
+    fi
+    body="$body,\"tunnelWebPort\":$tunnel_web_port"
+    interface_ip=$(reported_interface_ip)
+    lease_body=$body
+    if [ -n "$interface_ip" ]; then lease_body="$lease_body,\"interfaceIp\":\"$interface_ip\""; fi
+    status=$(gateway_api '/lease' /dev/null --data-binary "$lease_body}") || return 1
+    if [ "$status" = 400 ] && [ -n "$interface_ip" ]; then
+        # Older portals reject the new field but can still process the other reports.
+        status=$(gateway_api '/lease' /dev/null --data-binary "$body}") || return 1
+    fi
+    if [ "$status" = 400 ]; then
         gateway_api '/lease' /dev/null --data-binary "$enrollment_json"
     else
         printf '%s' "$status"
@@ -642,7 +726,7 @@ watch_lease() {
 }
 
 stop_enrolled_children() {
-    for child in "$lease_pid" "$connection_pid"; do
+    for child in "$lease_pid" "$connection_pid" "$public_ip_pid"; do
         if [ -n "$child" ]; then
             kill "$child" 2>/dev/null || true
             wait "$child" 2>/dev/null || true
@@ -690,7 +774,8 @@ cleanup_enrollment() {
         wait "$identity_pid" 2>/dev/null || true
     fi
     rm -f -- "$run_dir/request.json" "$run_dir/invite" "$run_dir/revoked" "$run_dir/lease-unavailable" \
-        "$run_dir/identity.pending" "$run_dir/identity.json" "$run_dir/refresh-invite" "$run_dir/assigned" "$run_dir/device.token"
+        "$run_dir/identity.pending" "$run_dir/identity.json" "$run_dir/public-ip.pending" "$run_dir/public-ip.fields" \
+        "$run_dir/refresh-invite" "$run_dir/assigned" "$run_dir/device.token"
     rmdir -- "$run_dir"
 }
 
@@ -707,6 +792,7 @@ run_enrolled() (
     connection_pid=
     lease_pid=
     identity_pid=
+    public_ip_pid=
     trap cleanup_enrollment EXIT
     trap 'exit 143' HUP INT TERM
     take_over_connector "$1"
@@ -760,6 +846,8 @@ run_enrolled() (
         fi
         connect_transport --once &
         connection_pid=$!
+        report_public_ips &
+        public_ip_pid=$!
         watch_lease "$connection_pid" &
         lease_pid=$!
         result=0
@@ -767,6 +855,7 @@ run_enrolled() (
         connection_pid=
         stop_enrolled_children
         lease_pid=
+        public_ip_pid=
         [ ! -f "$run_dir/revoked" ] || exit 2
         if [ -f "$run_dir/refresh-invite" ]; then
             rm -f -- "$run_dir/refresh-invite"

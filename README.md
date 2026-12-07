@@ -252,7 +252,9 @@ The dashboard is a table with 50 gateways per page, sorted by ID. Its columns ar
 - **Clean up N older** appears next to the current registration of a device that enrolled more than once (same SSH host key and base ID, for example `gw7FCBF460` and `gw7FCBF460-591ea1e4`). It removes the older registrations with their profiles. Older registrations that are still active but offline are unregistered first; ones that are still connected are skipped.
 - **Search** matches label, host name, ID or address across the whole registry. It is case-insensitive, treats wildcards literally, recognizes equivalent IPv6 spellings and works without JavaScript.
 
-The connector reports its host name at enrollment and updates its public addresses on lease renewal by querying ipify over HTTPS (without the enrollment token). Behind CGNAT the public IPv4 is the shared egress address. Set `GATEWAY_PUBLIC_IP_LOOKUP=off` for the connector to disable the lookup. [ipify API](https://www.ipify.org/#api-usage)
+The enrolled connector reports the local source address for its route to the relay with each lease. The dashboard shows it under **Interface IP** and marks reports older than a minute as **(last known)**.
+
+The connector reports its host name at enrollment and updates its public addresses on lease renewal. It queries ipify over HTTPS every five minutes and when reconnecting. Failed lookups retry after 30 seconds and keep the last successful address. Behind CGNAT the public IPv4 is the shared egress address. Set `GATEWAY_PUBLIC_IP_LOOKUP=off` for the connector to disable the lookup. [ipify API](https://www.ipify.org/#api-usage)
 
 ## Local and remote mode
 
@@ -405,7 +407,7 @@ api 'http://localhost:8081/api/audit?event=portal_login_failed' | jq '.entries[]
 
 ## Private gateway IP mapping
 
-Gateways can report their interface address over the tunnel:
+Manually registered gateways can report their interface address over the tunnel by configuring a reporting token and port.
 
 1. Generate a per-gateway token and include its SHA-256 digest as `addressTokenHash` at registration:
 

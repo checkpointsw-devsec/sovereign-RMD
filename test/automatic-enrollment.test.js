@@ -254,6 +254,45 @@ test('Gaia ifconfig and modern ip outputs supply the selected interface identity
     assert.equal(run('interface-ipv4', "ip() { printf '2: Mgmt inet 192.168.10.82/24 scope global Mgmt\\n'; }"), '192.168.10.82');
 });
 
+test('public IP reporting retries only failed families and refreshes on restart', { skip: !shellAvailable }, t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-public-ip-test-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const script = fs.readFileSync(path.join(__dirname, '..', 'gateway-enrollment.sh'), 'utf8');
+    const functions = script.slice(0, script.lastIndexOf('\ncase "${1:-}" in'));
+    const fixture = String.raw`
+run_dir=$1
+stop_after=$2
+public_ip_address() {
+    printf '%s\n' "$1" >> "$run_dir/calls"
+    if [ "$1" = 6 ]; then printf '2606:4700::1111'; return; fi
+    attempts=$(awk '$1 == 4 {n++} END {print n}' "$run_dir/calls")
+    if [ "$attempts" -eq 2 ]; then printf '8.8.8.8'; fi
+}
+sleep() {
+    printf '%s ' "$1"
+    cat "$run_dir/public-ip.fields"
+    if [ "$(wc -l < "$run_dir/calls")" -eq "$stop_after" ]; then kill -TERM "$$"; fi
+}
+report_public_ips
+`;
+    const run = stopAfter => {
+        const result = spawnSync(shell, ['-s', directory, String(stopAfter)], {
+            input: functions + '\n' + fixture, encoding: 'utf8', timeout: 5000,
+            env: { ...process.env, GATEWAY_PUBLIC_IP_LOOKUP: 'https://ip.example.test' }
+        });
+        assert.ifError(result.error);
+        assert.equal(result.status, 0, result.stderr);
+        return result.stdout.trimEnd().split('\n');
+    };
+    const both = ',"publicIpv4":"8.8.8.8","publicIpv6":"2606:4700::1111"';
+    assert.deepEqual(run(5), [
+        '30 ,"publicIpv6":"2606:4700::1111"', '270 ' + both, '30 ' + both, '30 ' + both
+    ]);
+    run(7);
+    assert.deepEqual(fs.readFileSync(path.join(directory, 'calls'), 'utf8').trim().split('\n'),
+        ['4', '6', '4', '6', '4', '4', '6']);
+});
+
 test('HTTPS reusable enrollment isolates devices, and generated bundles retain identity across reruns', { timeout: 60000 }, async t => {
     const store = database(t);
     const probe = net.createServer().listen(0, '127.0.0.1');
