@@ -309,12 +309,13 @@ In remote mode the portal refuses provisioning API calls that arrive through the
 | --- | --- |
 | **Administrator** | Everything: enrollment, users, API tokens, certificates, unregistering gateways, audit log |
 | **Operator** | Open web UIs and SSH terminals for all available gateways |
-| **Viewer** | List and open gateways that share at least one of the viewer’s access tags |
+| **Viewer** | List and open gateways that match at least one tag assigned to the viewer or any of their groups |
 
 - Create accounts in **Users → Add user**. Choose **Viewer** for users who need access to selected gateways, then enter their access tags. To change tags later, open **Users → Manage → Access tags**.
 - Set one or more **Access tags** when saving a global rollout bundle in **Enrollment → Global bundle**. For an individual bundle, set the tags in its gateway profile. New gateways inherit those tags at registration.
 - For a registered gateway, open its label on **Gateways** and edit **Viewer access**. These tags control access immediately and are kept when the same gateway re-enrolls.
-- Separate tags with commas and use the same spelling and case on the viewer account and the gateway or bundle. A viewer with zero matching tags has no access to that gateway.
+- Separate tags with commas and use the same spelling and case on the viewer account or group and the gateway or bundle. A viewer with zero matching tags has no access to that gateway.
+- Use groups to give multiple viewers shared access tags. A viewer can belong to several groups and receives tags from each group as well as their account. Group and membership changes take effect during active sessions. Manage groups through the portal API. [Group API reference](../../README.md#group-access)
 - Set `PORTAL_REQUIRE_MFA=true` (the installer default) so every user must set up two-step verification at first sign-in.
 - If a user loses their device: **Users → Manage → Reset two-step verification**.
 - If an account may be compromised: **Users → Manage → Sign out everywhere**, then **Disable user** or **Reset password**.
@@ -328,9 +329,10 @@ In remote mode the portal refuses provisioning API calls that arrive through the
 
 Create tokens in **Enrollment → API tokens**:
 
-- Give each token a name, only the scopes it needs (`register`, `unregister` and/or `status` for provisioning; `gateways`, `profiles`, `enrollment`, `alerts`, `audit`, `tokens` and/or `users` for managing the portal) and a validity period.
+- Give each token a name, only the scopes it needs (`register`, `unregister` and/or `status` for provisioning; `gateways`, `profiles`, `enrollment`, `alerts`, `audit`, `tokens`, `users` and/or `groups` for managing the portal) and a validity period.
 - The token is shown once. Store it in the team vault (HashiCorp Vault or Azure Key Vault), not in a file.
 - Revoke unused tokens.
+- Use the `gateways` and `users` scopes to add or remove individual access tags on gateways and users. Use a named token with the `groups` scope to create, edit or remove groups and manage shared tags and membership.
 - Treat a token with the `users` scope like an administrator account: it can create administrators. A `tokens` token can only create tokens with its own scopes or fewer, valid no longer than itself.
 
 Example, with the token read from the vault into the shell session only:

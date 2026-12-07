@@ -1042,7 +1042,7 @@ test('the management API covers the administrator pages with scoped tokens and a
     // Users: created users can sign in; the last enabled administrator is protected.
     const createdUser = await api('POST', '/api/users', { username: 'Alice', password: 'alice-password-1', role: 'admin' });
     assert.equal(createdUser.status, 201, createdUser.body);
-    assert.deepEqual(createdUser.json, { username: 'alice', role: 'admin', enabled: true, mfa: false, accessTags: [] });
+    assert.deepEqual(createdUser.json, { username: 'alice', role: 'admin', enabled: true, mfa: false, accessTags: [], groups: [] });
     assert.equal((await api('PATCH', '/api/users/alice', { enabled: false })).status, 409);
     assert.equal((await api('POST', '/api/users', { username: 'bob', password: 'bob-password-12', role: 'operator' })).status, 201);
     const viewer = await api('PATCH', '/api/users/bob', { role: 'viewer', accessTags: ['north', 'depot'] });

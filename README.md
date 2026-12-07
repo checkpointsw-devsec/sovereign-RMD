@@ -378,7 +378,7 @@ The administrator pages are also available as JSON endpoints on the same loopbac
 
 | Scope | Endpoints |
 | --- | --- |
-| `gateways` | `GET /api/gateways` (`?q=` search, `?page=`), `GET`/`PATCH /api/gateways/{id}` (`{"label":"…"}`), `POST /api/gateways/{id}/remove` (unregistered gateways only), `POST /api/gateways/{id}/cleanup` (older registrations of the device) |
+| `gateways` | `GET /api/gateways` (`?q=` search, `?page=`), `GET`/`PATCH /api/gateways/{id}` (`{"label":"…"}`), `POST`/`DELETE /api/gateways/{id}/access-tags`, `POST /api/gateways/{id}/remove` (unregistered gateways only), `POST /api/gateways/{id}/cleanup` (older registrations of the device) |
 | `unregister` | `DELETE /api/gateways/{id}` |
 | `profiles` | `GET /api/enrollment/profiles` (`?page=`), `GET`/`PUT`/`DELETE /api/enrollment/profiles/{id}` |
 | `enrollment` | `GET`/`PATCH /api/enrollment/settings`, `POST /api/enrollment/automatic/revoke` |
@@ -386,10 +386,11 @@ The administrator pages are also available as JSON endpoints on the same loopbac
 | `alerts` | `GET`/`PATCH /api/alerts`, `POST /api/alerts/test` |
 | `audit` | `GET /api/audit` (`?actor=`, `?gateway=`, `?event=` prefix, `?page=`) |
 | `tokens` | `GET`/`POST /api/tokens` (`{"name":"…","scopes":["…"],"validityDays":30}`), `DELETE /api/tokens/{id}` |
-| `users` | `GET`/`POST /api/users` (`{"username":"…","password":"…","role":"operator"}`), `PATCH`/`DELETE /api/users/{username}` (`{"role":"admin","enabled":false}`), `PUT /api/users/{username}/password` (`{"password":"…"}`), `DELETE /api/users/{username}/mfa`, `DELETE /api/users/{username}/sessions` |
+| `users` | `GET`/`POST /api/users` (`{"username":"…","password":"…","role":"operator"}`), `GET`/`PATCH`/`DELETE /api/users/{username}` (`{"role":"admin","enabled":false}` for PATCH), `POST`/`DELETE /api/users/{username}/access-tags`, `PUT /api/users/{username}/password` (`{"password":"…"}`), `DELETE /api/users/{username}/mfa`, `DELETE /api/users/{username}/sessions` |
+| `groups` | `GET`/`POST /api/groups`, `GET`/`PATCH`/`DELETE /api/groups/{group}`, `POST`/`DELETE /api/groups/{group}/access-tags`, `GET`/`POST`/`DELETE /api/groups/{group}/members` |
 
 - **Requests:** JSON bodies with `Content-Type: application/json` and no `Origin` header. Unknown fields return HTTP 400. Validation and conflicts match the portal pages, for example 409 for a port in use, the last enabled administrator or removing a gateway that is still registered.
-- **Access tags:** Send `"accessTags":["north","field"]` when creating or updating a viewer, saving an enrollment profile, or patching a gateway. Send an empty array to clear the tags.
+- **Access tags.** Send `accessTags` when creating or updating a viewer or group, saving an enrollment profile, or patching a gateway. Send an empty array on an update to clear its assigned tags. Use an `/access-tags` endpoint with a body such as `{"accessTags":["north","field"]}` to add tags with `POST` or remove them with `DELETE`. Both methods are safe to retry and return the updated gateway, user, or group. Tag matching is case sensitive.
 - **Updates:** `PATCH` changes only the fields you send. Send the editable fields for the endpoint and leave out read-only fields from `GET` responses. `PUT` on a profile creates it (201) or updates it (200).
 - **Secrets:** the relay password, webhook token (`webhook.token`) and SMTP password (`email.password`) are write-only. Responses show only `tokenSet` and `passwordSet`. Send `null` to remove a stored alert secret. A request that moves the webhook URL, or the SMTP host, port, security or user, must send the secret again (or `null`), so a stored secret is never sent to a new destination.
 - **Pages:** lists return 100 entries per page with `page` and `more`, starting at `?page=0`.
@@ -414,6 +415,25 @@ api -X PATCH --data '{"tunnelDownMinutes":5,"webhook":{"url":"https://hooks.exam
     http://localhost:8081/api/alerts
 api 'http://localhost:8081/api/audit?event=portal_login_failed' | jq '.entries[] | {at, actor, source}'
 ```
+
+### Group access
+
+Create a group with `POST /api/groups` and a body such as `{"name":"north-ops","accessTags":["north"]}`. A name has 3–64 characters and starts with a letter or digit. It can contain letters, digits, dots, underscores and dashes. Names are stored in lowercase, and lookups are case insensitive. Group records contain `name` and `accessTags`. Use `PATCH /api/groups/{group}` with `name`, `accessTags`, or both to rename the group or replace its tags.
+
+Add members with `POST /api/groups/{group}/members` or remove them with `DELETE`. Both accept a JSON body such as `{"members":["alice","bob"]}` and return the first page of members. Get all memberships for a user in the `groups` array from `GET /api/users/{username}`. Deleting a group removes its shared access grants.
+
+List groups with `GET /api/groups?page=0`, which returns `groups`, `page`, and `more`. List a group's members with `GET /api/groups/{group}/members?page=0`, which returns `members`, `page`, and `more`.
+
+For example, use the `api` shell function above with a token scoped for `gateways`, `users`, and `groups`.
+
+```sh
+api -X POST --data '{"accessTags":["north"]}' http://localhost:8081/api/gateways/lab/access-tags
+api -X DELETE --data '{"accessTags":["temporary"]}' http://localhost:8081/api/users/alice/access-tags
+api -X POST --data '{"name":"north-ops","accessTags":["north"]}' http://localhost:8081/api/groups
+api -X POST --data '{"members":["alice"]}' http://localhost:8081/api/groups/north-ops/members
+```
+
+Group operations require a named token with the `groups` scope. Membership and tag changes take effect for viewers who are already signed in.
 
 ## Private gateway IP mapping
 
@@ -460,7 +480,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now gateway-connector.se
 
 Use the **Viewer** role to grant access to selected gateways. In **Users → Manage**, assign the viewer one or more access tags. Set tags on the rollout bundle or individual enrollment profile before registration, or edit the tags on a registered gateway under **Viewer access**.
 
-A viewer can list and open a gateway’s web UI and SSH terminal when at least one tag matches exactly, including case. Untagged gateways are hidden from viewers. Existing Operator and Administrator accounts retain access to all available gateways. [Administrator guide](docs/admin/admin-guide.md#7-users-roles-and-access)
+A viewer can list and open a gateway’s web UI and SSH terminal when at least one tag assigned to the viewer or any of their groups matches a gateway tag exactly, including case. Untagged gateways are hidden from viewers. Use the group API to assign shared tags and manage members. [Administrator guide](docs/admin/admin-guide.md#7-users-roles-and-access)
 
 ### Two-step verification
 
