@@ -376,13 +376,13 @@ class ShellSourcesTest(unittest.TestCase):
     def test_shell_sources_use_lf(self):
         for filename in ('connector.sh', 'gateway-enrollment.sh', 'gateway-bootstrap.sh.in'):
             with self.subTest(filename=filename):
-                source = PROJECT / filename
+                source = PROJECT / 'gateway' / filename
                 self.assertTrue(source.read_bytes().startswith(b'#!/bin/sh\n'))
                 self.assertNotIn(b'\r', source.read_bytes())
                 subprocess.run(['sh', '-n', source], check=True)
 
     def test_direct_connector_invocation_reaches_argument_validation(self):
-        result = subprocess.run(['sh', PROJECT / 'connector.sh'], capture_output=True, text=True)
+        result = subprocess.run(['sh', PROJECT / 'gateway' / 'connector.sh'], capture_output=True, text=True)
         self.assertEqual(result.returncode, 2)
         self.assertIn('Usage:', result.stderr)
 

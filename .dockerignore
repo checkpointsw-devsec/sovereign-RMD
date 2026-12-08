@@ -6,10 +6,10 @@
 !Configure-Enrollment.js
 !Generate-GatewayBootstrap.js
 !Import-Enrollment.js
-!portal.css
-!connector.sh
-!gateway-enrollment.sh
-!gateway-bootstrap.sh.in
+!public/portal.css
+!gateway/connector.sh
+!gateway/gateway-enrollment.sh
+!gateway/gateway-bootstrap.sh.in
 !lib/*.js
 !lib/browser/*.js
 !lib/views/*.js

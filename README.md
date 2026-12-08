@@ -107,7 +107,7 @@ See [docs/admin/admin-guide.md](docs/admin/admin-guide.md) for the full procedur
 | `Dockerfile` | Image built from an explicit application file list with `node:24-bookworm-slim`, production dependencies, unprivileged UID 10001 and a health check |
 | `docker-compose.yml` | Containers: the portal (host networking, read-only root file system, all capabilities dropped, `no-new-privileges`, `./data` and `./config` mounts) and the optional `proxy` (nginx, `./proxy` and `./certs` mounts) |
 | `proxy/` | nginx configuration for the HTTPS proxy |
-| `portal.env.example` | Settings template; the installer writes `portal.env` |
+| `examples/portal.env.example` | Settings template; the installer writes `portal.env` |
 | `install-portal.py` | Installer and upgrader |
 
 **Host networking** is required by the design: the portal binds only to `127.0.0.1` on the host, and it connects to the gateway tunnel ports that the relay's sshd opens on the host's loopback interface. Docker publishes no ports.
@@ -146,20 +146,20 @@ Back up by stopping the container and copying `data/` (database, `-wal`, `-shm`,
 | --- | --- |
 | `server.js`, `lib/server.js` | Portal entry point, request handling, authentication, and access checks |
 | `lib/views/` | Shared `layout.html` shell and server-rendered page views, packaged at `/app/lib/views/` |
-| `lib/browser/`, `portal.css` | Browser behavior and portal styles |
+| `lib/browser/`, `public/portal.css` | Browser scripts and the stylesheet served at `/portal.css` |
 | `index.html`, `docs/*/index.html` | Published HTML documentation |
-| `connector.sh`, `gateway-enrollment.sh`, `gateway-bootstrap.sh.in` | Gateway-side scripts, embedded in enrollment bundles |
+| `gateway/connector.sh`, `gateway/gateway-enrollment.sh`, `gateway/gateway-bootstrap.sh.in` | Gateway-side scripts and enrollment bundle template |
 | `Generate-GatewayBootstrap.js`, `Import-Enrollment.js`, `Configure-Enrollment.js` | Command-line bundle generator, one-time enrollment import, and the installer's enrollment setup helper (run inside the container) |
-| `gateway-connector.service` | Example systemd unit for a manually configured gateway connector |
-| `gateways.example.json` | Reference for registry fields |
-| `docs/`, `cron.md` | Administrator, deployment, and gateway startup guides |
+| `gateway/gateway-connector.service` | Example systemd unit for a manually configured gateway connector |
+| `examples/gateways.example.json` | Reference for registry fields |
+| `docs/`, `docs/deployment/cron.md` | Administrator, deployment, and gateway startup guides |
 | `test/` | `npm test` (development only; not in the image) |
 
 The request handler passes authorized page data to a view in `lib/views/`. The view renders the page inside the shared layout. Edit the view source and rebuild the portal image to apply markup changes. [Inspect or rebuild the portal views](docs/admin/admin-guide.md#2-install-the-portal)
 
 ## Gateway registry fields
 
-Gateways are added by enrollment or the registration API and stored in SQLite. `gateways.example.json` documents the fields:
+Gateways are added by enrollment or the registration API and stored in SQLite. `examples/gateways.example.json` documents the fields:
 
 | Field | Meaning |
 | --- | --- |
@@ -402,14 +402,14 @@ The request uses the registry fields above except `webCaFile`, plus optional `ad
 
 Manual registration of a gateway with its own key:
 
-1. On the gateway, prepare the request:
+1. Copy `gateway/gateway-enrollment.sh` and `gateway/connector.sh` from the repository to the same directory on the gateway. From that directory, prepare the request:
 
    ```sh
    sh gateway-enrollment.sh prepare lab > lab-request.json
    ```
 
    It contains the ID, the SSH host fingerprint and a dedicated Ed25519 tunnel key. Pass a different public host key path as the second argument if needed.
-2. On the portal server, add the remaining fields and register:
+2. Copy the request to the portal server, add the remaining fields and register:
 
    ```sh
    read -rs GATEWAY_API_TOKEN && export GATEWAY_API_TOKEN
@@ -420,14 +420,14 @@ Manual registration of a gateway with its own key:
         | sudo -u tunnel tee -a ~tunnel/.ssh/authorized_keys
    ```
 
-3. Create the invitation and transfer it to the gateway. It holds seven lines: format, ID, relay account, relay host key, web tunnel port, SSH tunnel port and gateway HTTPS port.
+3. Create the invitation and transfer it to the directory holding the gateway scripts. It holds seven lines: format, ID, relay account, relay host key, web tunnel port, SSH tunnel port and gateway HTTPS port.
 
    ```sh
    printf '%s\n' gateway-access-v1 lab tunnel@relay.example.com \
        "$(cut -d' ' -f1,2 config/relay-host-key.pub)" 20101 20102 4434 > lab.invite
    ```
 
-4. On the gateway:
+4. On the gateway, run the connector from that directory:
 
    ```sh
    sh gateway-enrollment.sh connect --once lab.invite
@@ -532,11 +532,11 @@ The connector reports about every 15 seconds through a private Unix socket and t
 
 ## Keep a manually configured connector running
 
-On a gateway with systemd, install `connector.sh` and `gateway-connector.service`. Set `User=` to the dedicated account and the relay and ports in `ExecStart=`, then enable it:
+On a gateway with systemd, copy the repository’s `gateway/` directory to the gateway. Set `User=` to the dedicated account and the relay and ports in `ExecStart=` in `gateway/gateway-connector.service`. From the directory containing `gateway/`, install and enable the connector:
 
 ```sh
-sudo install -D -m 0755 connector.sh /usr/local/lib/gateway-access/connector.sh
-sudo install -m 0644 gateway-connector.service /etc/systemd/system/gateway-connector.service
+sudo install -D -m 0755 gateway/connector.sh /usr/local/lib/gateway-access/connector.sh
+sudo install -m 0644 gateway/gateway-connector.service /etc/systemd/system/gateway-connector.service
 sudo systemctl daemon-reload && sudo systemctl enable --now gateway-connector.service
 ```
 
@@ -544,7 +544,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now gateway-connector.se
 - **Relay side:** set `ClientAliveInterval 20` and `ClientAliveCountMax 3` for the tunnel account so stale forwards are released. Validate sshd changes with `sshd -t`.
 - **Testing recovery:** reboot the gateway, interrupt its network and restart the relay sshd in a lab. Then check both services through the portal.
 
-For Gaia startup jobs and manual cron, see [Gateway tunnel startup](cron.md).
+For Gaia startup jobs and manual cron, see [Gateway tunnel startup](docs/deployment/cron.md).
 
 ## Security model and hardening
 

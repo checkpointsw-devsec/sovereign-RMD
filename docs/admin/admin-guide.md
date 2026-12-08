@@ -68,13 +68,13 @@ The project contains no keys, certificates, passwords or database. Everything se
 
 The container runs as an unprivileged user with a read-only file system, no Linux capabilities and `no-new-privileges`. It restarts automatically.
 
-The runtime UI uses `lib/views/layout.html` as its shared HTML shell and the JavaScript modules in `lib/views/` to render page content. Browser scripts are in `lib/browser/`, and `portal.css` controls styling. From the installation directory, run `docker compose exec portal ls /app/lib/views` to list the view files in the running container.
+The runtime UI uses `lib/views/layout.html` as its shared HTML shell and the JavaScript modules in `lib/views/` to render page content. Browser scripts are in `lib/browser/`. The stylesheet is `public/portal.css` in the repository, `/app/public/portal.css` inside Docker, and `/portal.css` in the browser. Bundle generation reads its scripts and template from `/app/gateway/`. From the installation directory, run `docker compose exec portal ls /app/lib/views /app/public /app/gateway` to inspect these directories.
 
 Edit UI files in the source checkout. For a source installation, run `docker compose up -d --build --no-deps portal` to rebuild and recreate the portal container. For a registry installation, build and publish a new image from the checkout, then upgrade to its digest. [Prebuilt image from a registry](#prebuilt-image-from-a-registry)
 
 Running the installer again upgrades the image and keeps `data/` and administrator-managed settings in `portal.env`, including `GATEWAY_ENROLLMENT_DISABLED` and `GATEWAY_REGISTRATION_CA_FILE`. To move an existing installation, stop the old portal and restore from a backup before running the installer. [Backup and restore](#backup-and-restore)
 
-For a fresh manual installation, copy `portal.env.example` to `portal.env` and edit it. Create the empty data directory with `sudo install -d -o 10001 -g 10001 -m 0700 data`, then start with `docker compose up -d --build`. Use the installer to set permissions on restored data and configuration. It opens directories and files without following symbolic links and sets permissions through validated file descriptors. The installer rejects symbolic links, hard-linked files and special files in these folders.
+For a fresh manual installation, copy `examples/portal.env.example` to `portal.env` and edit it. Create the empty data directory with `sudo install -d -o 10001 -g 10001 -m 0700 data`, then start with `docker compose up -d --build`. Use the installer to set permissions on restored data and configuration. It opens directories and files without following symbolic links and sets permissions through validated file descriptors. The installer rejects symbolic links, hard-linked files and special files in these folders.
 
 > **Keep `data/` private and out of file synchronization.** The database, encryption key, setup token and enrollment bundles are in `data/`. Do not put the project folder in a synced or shared location.
 

@@ -11,8 +11,8 @@ from uuid import uuid4
 
 PROJECT = Path(__file__).resolve().parents[1]
 APP_FILES = ('package.json', 'package-lock.json', 'server.js', 'Configure-Enrollment.js',
-             'Generate-GatewayBootstrap.js', 'Import-Enrollment.js', 'portal.css', 'connector.sh',
-             'gateway-enrollment.sh', 'gateway-bootstrap.sh.in')
+             'Generate-GatewayBootstrap.js', 'Import-Enrollment.js', 'public/portal.css', 'gateway/connector.sh',
+             'gateway/gateway-enrollment.sh', 'gateway/gateway-bootstrap.sh.in')
 DEPLOY_FILES = ('docker-compose.yml', 'proxy/nginx.conf', 'proxy/templates/portal.conf.template')
 VIEW_LAYOUT = 'lib/views/layout.html'
 VIEW_FILES = tuple(sorted({VIEW_LAYOUT} | {source.relative_to(PROJECT).as_posix()
@@ -21,6 +21,7 @@ VIEW_FILES = tuple(sorted({VIEW_LAYOUT} | {source.relative_to(PROJECT).as_posix(
 PRIVATE_FILES = ('data/portal.sqlite3', 'data/enrollment.key', 'data/bundles/device-enroll.sh',
                  'data/tls/enrollment.key', 'config/private.pem', 'certs/portal.key', 'portal.env',
                  '.env', '.env.local', '.git/config', 'node_modules/private.js', 'device-enroll.sh',
+                 'gateway/device-enroll.sh', 'public/local-admin-notes.txt',
                  'lib/private.key', 'lib/browser/private.pem', 'lib/views/private.pem', 'lib/data/private.js', 'local-admin-notes.txt',
                  'docker-compose.override.yml', 'proxy/private.conf', 'proxy/templates/private.conf.template')
 

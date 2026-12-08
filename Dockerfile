@@ -16,8 +16,9 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 
 # Keep runtime data and host configuration out of every image layer.
-COPY --chown=root:root server.js Configure-Enrollment.js Generate-GatewayBootstrap.js Import-Enrollment.js portal.css ./
-COPY --chown=root:root connector.sh gateway-enrollment.sh gateway-bootstrap.sh.in ./
+COPY --chown=root:root server.js Configure-Enrollment.js Generate-GatewayBootstrap.js Import-Enrollment.js ./
+COPY --chown=root:root public/portal.css ./public/
+COPY --chown=root:root gateway/connector.sh gateway/gateway-enrollment.sh gateway/gateway-bootstrap.sh.in ./gateway/
 COPY --chown=root:root lib/*.js ./lib/
 COPY --chown=root:root lib/browser/*.js ./lib/browser/
 COPY --chown=root:root lib/views/*.js lib/views/*.html ./lib/views/

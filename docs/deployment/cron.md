@@ -2,10 +2,10 @@
 
 ## Check Point Gaia managed by a Management Server
 
-From Expert mode on the Management Server, run the deployment helper with a saved global or individual enrollment bundle and one gateway with established SIC. The helper downloads the bundle through a portal administrator session, transfers it encrypted via Management Run Script, and starts the connector as Gaia `admin`. [Deployment guide](docs/deployment/deployment-guide.md#deploy-from-a-check-point-management-server)
+Copy the [deployment helper](../deploy-checkpoint-bundle.sh) to the Management Server. From Expert mode, run it with a saved global or individual enrollment bundle and one gateway with established SIC. The helper downloads the bundle through a portal administrator session, transfers it encrypted via Management Run Script, and starts the connector as Gaia `admin`. [Deployment guide](deployment-guide.md#deploy-from-a-check-point-management-server)
 
 ```bash
-bash docs/deploy-checkpoint-bundle.sh \
+bash deploy-checkpoint-bundle.sh \
   --portal https://portal.example.com \
   --bundle automatic-enroll.sh \
   --target gw-branch-01
@@ -20,7 +20,7 @@ clish -c 'show cron job GatewayAccessTunnel recurrence'
 
 ## Manual cron
 
-Run the enrollment bundle once as the gateway’s tunnel account, then use that same account’s crontab to launch the installed connector. If the initial test tunnel is still running, stop it with Ctrl+C before enabling cron. [Deployment guide](docs/deployment/deployment-guide.md#5-keep-the-tunnel-running)
+Run the enrollment bundle once as the gateway’s tunnel account, then use that same account’s crontab to launch the installed connector. If the initial test tunnel is still running, stop it with Ctrl+C before enabling cron. [Deployment guide](deployment-guide.md#5-keep-the-tunnel-running)
 
 If the gateway has cron and `flock`, open `crontab -e` as the tunnel account and add this single line. For an individual enrollment bundle, replace `automatic` with the gateway ID.
 
@@ -34,4 +34,4 @@ If the gateway has cron and `flock`, open `crontab -e` as the tunnel account and
 
 After enabling the job and again after a reboot, sign in to the portal and find the gateway in **Gateways**. Check **Connector online** and **Tunnel up** in the **Status** column.
 
-If either status stays down after boot, check `connector.log` for manual cron or verify the saved command and recurrence in Gaia Scheduled Jobs. For an initial Check Point deployment failure, use the task IDs and any gateway log path printed by the deployment helper. [Gateway status and troubleshooting](docs/deployment/deployment-guide.md#8-troubleshooting)
+If either status stays down after boot, check `connector.log` for manual cron or verify the saved command and recurrence in Gaia Scheduled Jobs. For an initial Check Point deployment failure, use the task IDs and any gateway log path printed by the deployment helper. [Gateway status and troubleshooting](deployment-guide.md#8-troubleshooting)

@@ -30,6 +30,7 @@ const automaticOptions = {
 };
 const shell = process.platform === 'win32' ? 'C:\\Program Files\\Git\\bin\\bash.exe' : '/bin/sh';
 const shellAvailable = fs.existsSync(shell);
+const gatewayEnrollmentSource = path.join(__dirname, '..', 'gateway', 'gateway-enrollment.sh');
 
 function generatePublicKey() {
     // ssh2's fixture generator incorrectly strips leading zero bytes from Ed25519 keys.
@@ -240,7 +241,7 @@ test('global re-enrollment requires explicit policy and never activates a revoke
 });
 
 test('Gaia ifconfig and modern ip outputs supply the selected interface identity', { skip: !shellAvailable }, () => {
-    const script = fs.readFileSync(path.join(__dirname, '..', 'gateway-enrollment.sh'), 'utf8');
+    const script = fs.readFileSync(gatewayEnrollmentSource, 'utf8');
     const functions = script.slice(0, script.lastIndexOf('\ncase "${1:-}" in'));
     const gaia = 'Mgmt Link encap:Ethernet HWaddr 00:1C:7F:CB:F4:60\\n          inet addr:192.168.10.82 Bcast:192.168.10.255 Mask:255.255.255.0\\n';
     const run = (mode, commands) => {
@@ -262,7 +263,7 @@ test('Gaia ifconfig and modern ip outputs supply the selected interface identity
 test('public IP retries preserve observations and confirmed reconnects respect the retry interval', { skip: !shellAvailable }, t => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-public-ip-test-'));
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-    const script = fs.readFileSync(path.join(__dirname, '..', 'gateway-enrollment.sh'), 'utf8');
+    const script = fs.readFileSync(gatewayEnrollmentSource, 'utf8');
     const functions = script.slice(0, script.lastIndexOf('\ncase "${1:-}" in'));
     const fixture = String.raw`
 run_dir=$1
@@ -305,7 +306,7 @@ report_public_ips
 test('public IP reporter shutdown does not signal a retained PID', { skip: !shellAvailable || process.platform !== 'linux' }, t => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-public-ip-stop-'));
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-    const script = fs.readFileSync(path.join(__dirname, '..', 'gateway-enrollment.sh'), 'utf8');
+    const script = fs.readFileSync(gatewayEnrollmentSource, 'utf8');
     const functions = script.slice(0, script.lastIndexOf('\ncase "${1:-}" in'));
     const fixture = String.raw`
 run_dir=$1
@@ -345,7 +346,7 @@ stop_public_ip_reporter
 });
 
 test('connector cleanup signals only a child of the expected process', { skip: !shellAvailable || process.platform !== 'linux' }, () => {
-    const script = fs.readFileSync(path.join(__dirname, '..', 'gateway-enrollment.sh'), 'utf8');
+    const script = fs.readFileSync(gatewayEnrollmentSource, 'utf8');
     const functions = script.slice(0, script.lastIndexOf('\ncase "${1:-}" in'));
     const fixture = String.raw`
 read -r owner _ < /proc/self/stat

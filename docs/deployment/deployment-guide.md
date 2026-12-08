@@ -116,7 +116,7 @@ The [Check Point deployment capabilities](../../README.md#check-point-management
 
 After deployment, find the printed gateway ID in the portal and verify **Connector online** and **Tunnel up**. [Check Point Management API](https://sc1.checkpoint.com/documents/latest/APIs/index.html#cli/run-script~v2.2.1) · [Gaia Job Scheduler](https://sc1.checkpoint.com/documents/R82/WebAdminGuides/EN/CP_R82_Gaia_AdminGuide/Content/Topics-GAG/Job-Scheduler-Gaia-Clish.htm)
 
-For a manual cron entry, see the [tunnel startup guide](../../cron.md).
+For a manual cron entry, see the [tunnel startup guide](cron.md).
 
 ## 5. Keep the tunnel running
 
