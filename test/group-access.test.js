@@ -117,7 +117,7 @@ async function startPortal(t) {
     throw new Error('Group access portal did not start: ' + stderr);
 }
 
-test('scoped tag and group APIs update live viewer access without losing overlapping grants', { timeout: 15000 }, async t => {
+test('scoped tag and group APIs update live operator access without losing overlapping grants', { timeout: 15000 }, async t => {
     const { port, api, form, groupOnly, userOnly } = await startPortal(t);
     const lab = '/api/gateways/lab';
     const viewer = '/api/users/viewer';
@@ -143,7 +143,7 @@ test('scoped tag and group APIs update live viewer access without losing overlap
         ['north', 'emergency', 'shared']);
     await api('POST', lab + tags, { accessTags: ['bad,tag'] }, 400);
 
-    for (const username of ['viewer', 'guest']) await api('POST', '/api/users', { username, password, role: 'viewer' }, 201);
+    for (const username of ['viewer', 'guest']) await api('POST', '/api/users', { username, password, role: 'operator' }, 201);
     const response = await form('/login', { username: 'viewer', password });
     assert.equal(response.status, 303, response.body);
     const cookie = response.headers['set-cookie'][0].split(';')[0];
@@ -207,3 +207,66 @@ test('scoped tag and group APIs update live viewer access without losing overlap
     await api('DELETE', renamed, undefined, 204);
     assert.deepEqual((await api('GET', groups)).groups, []);
 });
+
+test('administrators manage groups in the UI and only authorized API tokens can change administrator access',
+    { timeout: 15000 }, async t => {
+        const { port, api, form, groupOnly } = await startPortal(t);
+        const user = '/api/users/field-tech';
+        const group = '/api/groups/north-team';
+        const members = group + '/members';
+        const detail = '/groups?group=north-team';
+        await api('POST', '/api/users', { username: 'field-tech', password, role: 'operator' }, 201);
+        const signIn = async username => {
+            const response = await form('/login', { username, password });
+            assert.equal(response.status, 303, response.body);
+            return response.headers['set-cookie'][0].split(';')[0];
+        };
+        const admin = await signIn('admin');
+        const operator = await signIn('field-tech');
+        const get = (route, cookie) => request(port, route, { headers: { Cookie: cookie } });
+        const post = (route, fields) => form(route, fields, admin);
+
+        assert.doesNotMatch((await get('/', operator)).body, /href="\/groups"/);
+        assert.equal((await get('/groups', operator)).status, 403);
+        assert.equal((await form('/groups', { action: 'create', newName: 'unauthorized', role: 'admin' }, operator)).status, 403);
+        const page = await get('/groups', admin);
+        assert.equal(page.status, 200);
+        assert.match(page.body, /<a href="\/groups" aria-current="page">Groups<\/a>/);
+        assert.match(page.body, /Create group/);
+        const created = await post('/groups', { action: 'create', newName: 'North-Team', role: 'operator', accessTags: 'north & west' });
+        assert.equal(created.status, 303, created.body);
+        assert.equal(created.headers.location, detail + '&saved=created');
+        assert.match((await get(detail, admin)).body, /north &amp; west/);
+        assert.deepEqual(await api('GET', group), { name: 'north-team', role: 'operator', accessTags: ['north & west'] });
+        assert.equal((await post(detail, { action: 'add-tags', accessTags: 'field, north' })).status, 303);
+        assert.equal((await post(detail, { action: 'remove-tag', tag: 'north & west' })).status, 303);
+        assert.deepEqual((await api('GET', group)).accessTags, ['field', 'north']);
+        assert.equal((await post(detail, { action: 'add-member', member: 'field-tech' })).status, 303);
+        assert.deepEqual((await api('GET', members)).members, ['field-tech']);
+        assert.equal((await get('/ssh?id=field', operator)).status, 200);
+        assert.equal((await get('/users', operator)).status, 403);
+
+        await api('POST', '/api/groups', { name: 'privileged', role: 'admin' }, 403, groupOnly);
+        await api('PATCH', group, { role: 'admin' }, 403, groupOnly);
+        assert.equal((await post(detail, { action: 'update', newName: 'north-team', role: 'admin' })).status, 303);
+        assert.equal((await api('GET', group)).role, 'admin');
+        assert.equal((await api('GET', user)).effectiveRole, 'admin');
+        assert.equal((await get('/users', operator)).status, 200);
+        await api('POST', members, { members: ['field-tech'] }, 403, groupOnly);
+        await api('DELETE', members, { members: ['field-tech'] }, 403, groupOnly);
+        await api('PATCH', group, { role: 'operator' }, 403, groupOnly);
+        await api('DELETE', group, undefined, 403, groupOnly);
+        assert.equal((await post(detail, { action: 'remove-member', member: 'field-tech' })).status, 303);
+        assert.equal((await api('GET', user)).effectiveRole, 'operator');
+        assert.equal((await get('/users', operator)).status, 403);
+        assert.equal((await get('/ssh?id=field', operator)).status, 404);
+
+        await api('POST', members, { members: ['field-tech'] });
+        assert.equal((await get('/users', operator)).status, 200);
+        await api('PATCH', group, { role: 'operator' });
+        assert.equal((await get('/users', operator)).status, 403);
+        assert.equal((await get('/ssh?id=field', operator)).status, 200);
+        assert.equal((await post(detail, { action: 'delete' })).status, 400);
+        assert.equal((await post(detail, { action: 'delete', confirm: 'yes' })).status, 303);
+        await api('GET', group, undefined, 404);
+    });

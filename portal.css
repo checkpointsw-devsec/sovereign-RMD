@@ -245,6 +245,13 @@ article {
 .danger-zone { padding: 14px 16px; border: 1px solid var(--danger); border-radius: 8px; background: var(--danger-bg); }
 .danger-zone h3 { margin-top: 0; color: var(--danger); }
 
+/* ---------- Groups ---------- */
+.group-list .nav-list a { grid-template-columns: minmax(0, 1fr) auto; }
+.group-list .nav-list span, .group-entries li > span { overflow-wrap: anywhere; }
+.group-entries { list-style: none; padding: 0; margin-bottom: 16px; }
+.group-entries li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0; border-top: 1px solid var(--border); }
+.group-entries li:last-child { border-bottom: 1px solid var(--border); }
+
 /* ---------- Sign in and setup ---------- */
 body.auth main { display: grid; place-items: center; min-height: calc(100vh - 60px); padding-top: 0; }
 .auth-card { width: min(100%, 400px); background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 32px; box-shadow: var(--shadow); }
@@ -282,6 +289,8 @@ dialog::backdrop { background: rgb(0 0 0 / 55%); }
 @media (max-width: 640px) {
     .terminal-bar #ssh { flex-wrap: wrap; }
     .topbar { gap: 8px 16px; }
+    .main-nav { order: 1; flex-basis: 100%; gap: 2px; }
+    .main-nav a { padding-inline: 8px; }
     .account .role { display: none; }
     .panel, .auth-card { padding: 16px; }
     th, td { padding: 9px 10px; }

@@ -8,6 +8,8 @@ const path = require('node:path');
 const { test } = require('node:test');
 const { openDatabase } = require('../lib/portal-database');
 const { PortalAuth } = require('../lib/portal-auth');
+const { PortalGroups } = require('../lib/portal-groups');
+const totp = require('../lib/totp');
 const { saveSettings, importEnrollment, saveProfile } = require('../lib/enrollment-database');
 const { storedEnrollment } = require('../lib/enrollment');
 const { GatewayRegistry } = require('../lib/gateway-registry');
@@ -38,24 +40,41 @@ test('credentials persist, setup is one-time, and revoked authorization cannot c
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-auth-test-'));
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
     let store = openDatabase(directory);
-    let auth = new PortalAuth(store.db);
+    let auth = new PortalAuth(store.db, directory);
     assert.equal((await auth.setup('wrong', 'password-at-least-12', 'password-at-least-12')).status, 401);
     assert.equal((await auth.setup(auth.setupToken, 'password-at-least-12', 'password-at-least-12')).status, 201);
     assert.equal((await auth.createUser('operator', 'another-password', 'operator', () => false)).status, 403);
-    assert.equal((await auth.createUser('viewer', 'viewer-password', 'viewer', undefined,
+    assert.equal((await auth.createUser('sam', 'operator-password', 'viewer')).status, 400);
+    assert.equal((await auth.createUser('sam', 'operator-password', 'operator', undefined,
         [' Branch A ', 'Production', 'Branch A'])).status, 201);
     store.db.close();
     store = openDatabase(directory);
-    auth = new PortalAuth(store.db);
+    auth = new PortalAuth(store.db, directory);
     assert.equal(auth.setupToken, null);
     assert.equal((await auth.authenticate('admin', 'password-at-least-12')).status, 200);
     assert.equal((await auth.setup('anything', 'password-at-least-12', 'password-at-least-12')).status, 409);
     assert.equal(auth.getUser('operator'), undefined);
-    const viewer = await auth.authenticate('viewer', 'viewer-password');
-    assert.deepEqual(viewer.user, { username: 'viewer', role: 'viewer', accessTags: ['Branch A', 'Production'] });
-    assert.equal(auth.changeUser('viewer', 'admin', 'access-tags', undefined, []).status, 204);
-    assert.deepEqual(auth.getUser('viewer').accessTags, []);
-    assert.throws(() => auth.changeUser('viewer', 'admin', 'access-tags', undefined, 'Branch A'), { status: 400 });
+    const operator = await auth.authenticate('sam', 'operator-password');
+    assert.deepEqual(operator.user, { username: 'sam', role: 'operator', accessTags: ['Branch A', 'Production'] });
+    const groups = new PortalGroups(store.db);
+    groups.create({ name: 'admins', role: 'admin' });
+    groups.changeMembers('admins', ['sam'], true);
+    const groupAdmin = await auth.authenticate('sam', 'operator-password');
+    assert.deepEqual(groupAdmin.user, { username: 'sam', role: 'admin', accessTags: ['Branch A', 'Production'] });
+    const secret = totp.newSecret();
+    const step = totp.currentStep();
+    assert.equal((await auth.enableMfa('sam', secret, totp.code(secret, step - 1))).status, 204);
+    const verified = await auth.verifyMfa('sam', totp.code(secret, step));
+    assert.deepEqual(verified.user, groupAdmin.user);
+    assert.equal(auth.updateUser('admin', 'sam', { role: 'operator', accessTags: ['north'] }).status, 409);
+    assert.equal(auth.getUser('admin').role, 'admin');
+    assert.deepEqual(auth.getUser('admin').accessTags, []);
+
+    assert.throws(() => auth.updateUser('sam', 'admin', { enabled: false, accessTags: 'Branch A' }), { status: 400 });
+    assert.equal(auth.getUser('sam').enabled, 1);
+    assert.equal(auth.updateUser('sam', 'admin', { enabled: false, accessTags: [] }).status, 204);
+    assert.equal(auth.getUser('sam').enabled, 0);
+    assert.deepEqual(auth.getUser('sam').accessTags, []);
     store.db.close();
 });
 

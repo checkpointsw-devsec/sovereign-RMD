@@ -217,10 +217,13 @@ docker compose exec -T portal node Configure-Enrollment.js test-relay
    - Click **Generate** for a new secret.
    - Enter the enrollment HTTPS URL.
    - Choose **Bundle valid for** (1, 7, 30 or 90 days).
+   - Enter **Access tags** for the gateways registering through this bundle. Separate tags with commas.
    - Confirm, then click **Save reusable bundle**.
 4. Click **Download bundle** and hand the file to the deployment team over an approved, encrypted channel. Then click **Delete from server**.
 
 Each gateway creates its own SSH key and device credential on first contact. The bundle secret is used only to enroll. When the rollout is done or a copy may have leaked, click **Revoke reusable bundle now**. Enrolled gateways keep working.
+
+The portal supports one active global bundle. For successive rollouts, save a new bundle with each rollout’s tags once the previous wave has enrolled. Use individual profiles and tokens when different tag sets must enroll at the same time.
 
 Rerunning a current global bundle with the saved tunnel key and device credential reuses the registration and replaces a connector still running from an earlier run.
 
@@ -230,7 +233,7 @@ Rerunning a current global bundle with the saved tunnel key and device credentia
 
 ### Individual enrollment: one gateway with an administrator-chosen ID
 
-1. Under **Enrollment → Gateway profiles**, create a profile: gateway ID, display name, HTTPS host name and port, three unique local ports, and the address-report port.
+1. Under **Enrollment → Gateway profiles**, create a profile with the gateway ID, display name, **Access tags**, HTTPS host name and port, three unique local ports, and the address-report port.
 2. Under **Enrollment → Individual tokens**:
    - Click **Set token**, then **Generate** for a new secret.
    - Click **Set enrollment token**.
@@ -257,6 +260,8 @@ The bundle appears in **Enrollment → Bundle files**.
 
 ## 6. Remote access through a reverse proxy
 
+> **Use one wildcard DNS record for the fleet.** Point `*.<suffix>` at the reverse proxy in the DNS used by operators and use a browser-trusted certificate covering the wildcard and portal address. The portal generates a hostname for each enrolled gateway. Verify that an operator workstation can resolve a generated name and open its Web UI before the rollout.
+
 In remote mode the installer runs the HTTPS reverse proxy as a second container, `proxy` (nginx, host networking, TLS on port 443). It forwards every request to the portal on `127.0.0.1:PORTAL_PORT` and keeps the original `Host` header. It also supports WebSockets, overwrites `X-Forwarded-Proto` with `https` and appends the client address to `X-Forwarded-For`. Its log contains no query strings, cookies or `Authorization` headers. The configuration is in `proxy/`. The installer enables the container with `COMPOSE_PROFILES=proxy` in `.env`, so `docker compose up -d` starts it too.
 
 Nginx receives only `PORTAL_PORT` and its proxy-specific settings. The installer keeps the port in `.env` and `portal.env` in sync. For manual port changes, set the same `PORTAL_PORT` in both files and apply the change with `docker compose up -d`.
@@ -275,9 +280,9 @@ Set `PORTAL_PUBLIC_ORIGIN` in `portal.env` to your administrative HTTPS URL, suc
   ```
 
   Point each hostname to the reverse proxy. Assign a fresh hostname when replacing a gateway with a new device so the new device gets its own browser cookie storage. Restart the portal after changing the file. A gateway must have a mapping before it can open its web UI.
-- **Wildcard hostnames.** Set `GATEWAY_PUBLIC_DOMAIN` to a suffix that you control, or pass `--gateway-public-domain <suffix>` to the installer. The suffix and each of its DNS parents must appear in the Public Suffix List recognized by supported browsers, including its private section where applicable. Keep the administrative hostname outside this suffix. Point `*.<suffix>` at the reverse proxy. The portal assigns names of the form `gw-<browserPort>-<32 hex digits>.<suffix>`.
+- **Wildcard hostnames.** Set `GATEWAY_PUBLIC_DOMAIN` to a suffix you control, or pass `--gateway-public-domain <suffix>` to the installer. When switching to wildcard mode, remove `GATEWAY_PUBLIC_HOSTS_FILE`. The suffix and each of its DNS parents must be public suffixes under the Public Suffix List, including its private section where applicable. This keeps browser cookies isolated across gateways. Keep the administrative hostname outside this suffix. The portal assigns names of the form `gw-<browserPort>-<32 hex digits>.<suffix>`. [Public Suffix List](https://publicsuffix.org/learn/)
 
-Gateway web access requires valid hostname settings. Invalid configuration disables remote gateway web launches. The administrative portal and browser SSH remain available. On upgrade, the installer removes the legacy `gateway-browser-ports.service` redirect. Close any staff firewall rules for the old browser port range and reopen gateway web UIs from the portal.
+Missing or invalid gateway hostname settings hide **Open web UI**. The administrative portal and browser SSH remain available. If the button appears and the browser reports `ERR_NAME_NOT_RESOLVED`, check that operator DNS resolves the generated hostname to the reverse proxy. On upgrade, the installer removes the legacy `gateway-browser-ports.service` redirect. Close any staff firewall rules for the old browser port range and reopen gateway web UIs from the portal.
 
 **Certificate.** For the bundled proxy, `certs/portal.crt` holds the server certificate followed by intermediates, and `certs/portal.key` holds the private key. Use a single certificate covering the administrative hostname and the mapped gateway names, or the administrative hostname and `*.<suffix>` for wildcard mode. If neither file exists, the installer creates a self-signed certificate covering the administrative origin and any configured wildcard. Install a browser-trusted certificate covering the explicit hostnames when using the map. To replace the existing pair:
 
@@ -308,14 +313,20 @@ In remote mode the portal refuses provisioning API calls that arrive through the
 | Role | Can do |
 | --- | --- |
 | **Administrator** | Everything: enrollment, users, API tokens, certificates, unregistering gateways, audit log |
-| **Operator** | Open web UIs and SSH terminals for all available gateways |
-| **Viewer** | List and open gateways that match at least one tag assigned to the viewer or any of their groups |
+| **Operator** | List and open the web UI and SSH terminal for gateways that match at least one direct or group access tag |
 
-- Create accounts in **Users → Add user**. Choose **Viewer** for users who need access to selected gateways, then enter their access tags. To change tags later, open **Users → Manage → Access tags**.
-- Set one or more **Access tags** when saving a global rollout bundle in **Enrollment → Global bundle**. For an individual bundle, set the tags in its gateway profile. New gateways inherit those tags at registration.
-- For a registered gateway, open its label on **Gateways** and edit **Viewer access**. These tags control access immediately and are kept when the same gateway re-enrolls.
-- Separate tags with commas and use the same spelling and case on the viewer account or group and the gateway or bundle. A viewer with zero matching tags has no access to that gateway.
-- Use groups to give multiple viewers shared access tags. A viewer can belong to several groups and receives tags from each group as well as their account. Group and membership changes take effect during active sessions. Manage groups through the portal API. [Group API reference](../../README.md#group-access)
+Use **Groups** to manage shared access:
+
+1. Open **Groups → New group**. Enter the **Group name**, choose the **Group role**, and enter any shared **Access tags**. Click **Create group**.
+2. Select a group. Use **Members → Add member** to add an existing user and **Remove** next to a member to remove them.
+3. Use **Access tags → Add tags** or **Remove** next to a tag to change shared access. To update the group’s name or role, use **Save group settings**.
+
+An **Administrator** group grants portal-wide administrator access to its members. An **Operator** group grants its tags for access to matching gateways. A user can join several groups and receives the tags from each group along with their direct tags. Role, membership, and tag changes take effect during active sessions. [Group API reference](../../README.md#group-access)
+
+Use **Users → Add user** to create an account. Open **Users → Manage → Direct access tags** and use **Add access tags** or **Remove access tags** to change a user’s direct grants. Set an individual role under **Account role**. A direct Administrator role grants administrative access independently of group membership.
+
+Use **Enrollment → Global bundle → Access tags** or **Enrollment → Gateway profiles → Access tags** to assign tags before enrollment. New gateways inherit those tags at registration. For a registered gateway, open its label on **Gateways** and edit **Gateway access**. These tags control access immediately and are kept when the same gateway re-enrolls. Separate tags with commas and use the same spelling and case on the user or group and the gateway. An Operator needs at least one matching tag to access a gateway.
+
 - Set `PORTAL_REQUIRE_MFA=true` (the installer default) so every user must set up two-step verification at first sign-in.
 - If a user loses their device: **Users → Manage → Reset two-step verification**.
 - If an account may be compromised: **Users → Manage → Sign out everywhere**, then **Disable user** or **Reset password**.
@@ -332,7 +343,8 @@ Create tokens in **Enrollment → API tokens**:
 - Give each token a name, only the scopes it needs (`register`, `unregister` and/or `status` for provisioning; `gateways`, `profiles`, `enrollment`, `alerts`, `audit`, `tokens`, `users` and/or `groups` for managing the portal) and a validity period.
 - The token is shown once. Store it in the team vault (HashiCorp Vault or Azure Key Vault), not in a file.
 - Revoke unused tokens.
-- Use the `gateways` and `users` scopes to add or remove individual access tags on gateways and users. Use a named token with the `groups` scope to create, edit or remove groups and manage shared tags and membership.
+- Use the `gateways` and `users` scopes to add or remove individual access tags on gateways and users. Use a named token with the `groups` scope to manage groups, roles, shared tags and membership. Changes involving an Administrator group also require the `users` scope.
+- Use the `profiles` scope to set tags on individual enrollment profiles or the `enrollment` scope to save a new global bundle with rollout tags. [Management API reference](../../README.md#manage-the-portal-with-the-api)
 - Treat a token with the `users` scope like an administrator account: it can create administrators. A `tokens` token can only create tokens with its own scopes or fewer, valid no longer than itself.
 
 Example, with the token read from the vault into the shell session only:
@@ -396,6 +408,8 @@ Store the backup encrypted and with the same access restrictions as the live fol
 2. Replace the program files in the project folder, keeping `data/`, `config/`, `certs/`, `portal.env` and `.env`. Configure dedicated gateway hostnames and TLS coverage before restarting a remote installation. [Remote access setup](#6-remote-access-through-a-reverse-proxy)
 3. Run `sudo python3 install-portal.py --yes`. It rebuilds the image with the latest base image (or pulls the configured prebuilt image, see below), pulls the latest proxy image, and database upgrades run automatically when the container starts.
 4. Download the global bundle again so gateways get the latest connector scripts.
+
+On upgrade, former Viewers become Operators and keep their tags and memberships. The migration adds existing unrestricted Operators to the `legacy-operator-access` group and tags existing gateway records to preserve their access. The migration uses an available suffix if the name is already in use. Set rollout tags on future enrollments and review the migrated group to narrow access where needed.
 
 ### Prebuilt image from a registry
 

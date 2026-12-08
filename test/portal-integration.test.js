@@ -213,13 +213,13 @@ test('local portal remains available without reverse-proxy settings', { timeout:
 
 test('administrators configure automatic identities and save reusable bundles in the data directory', { timeout: 30000 }, async t => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gateway-automatic-ui-test-'));
-    const probes = [net.createServer(), net.createServer()];
+    const probes = [net.createServer(), net.createServer(), net.createServer()];
     const ports = [];
     for (const probe of probes) {
         ports.push(await listen(probe));
         await new Promise(resolve => probe.close(resolve));
     }
-    const [port, enrollmentPort] = ports;
+    const [port, enrollmentPort, apiPort] = ports;
     const hostKey = path.join(directory, 'relay.pub');
     fs.copyFileSync(require.resolve('ssh2/test/fixtures/keyParser/openssh_new_ed25519.pub'), hostKey);
     const store = openDatabase(directory);
@@ -228,11 +228,15 @@ test('administrators configure automatic identities and save reusable bundles in
         relay: { platform: 'Linux', target: 'tunnel@localhost', password: 'test-password', hostPublicKeyFile: hostKey }
     });
     new GatewayRegistry(store.db).initialize(path.join(directory, 'missing.json'), () => {});
+    const tokens = new ApiTokens(store.db);
+    const enrollmentToken = tokens.create('enrollment manager', ['enrollment'], 'admin', 1).secret;
+    const statusToken = tokens.create('status monitor', ['status'], 'admin', 1).secret;
     store.db.close();
     const child = spawn(process.execPath, [path.join(root, 'server.js')], {
         cwd: root, env: {
             ...process.env, GATEWAY_DATA_DIR: directory, GATEWAYS_FILE: path.join(directory, 'missing.json'),
             PORTAL_PORT: String(port), GATEWAY_ENROLLMENT_DISABLED: '', GATEWAY_ENROLLMENT_CONFIG: '',
+            GATEWAY_API_PORT: String(apiPort),
             GATEWAY_ADDRESS_PORT: '', GATEWAY_REGISTRATION_TOKEN: '', PORTAL_PUBLIC_ORIGIN: '', GATEWAY_PUBLIC_DOMAIN: ''
         }, stdio: ['ignore', 'pipe', 'pipe']
     });
@@ -298,6 +302,26 @@ test('administrators configure automatic identities and save reusable bundles in
     } finally {
         savedStore.db.close();
     }
+    const api = (method, endpoint, data, token = enrollmentToken) => request(apiPort, 'localhost:' + apiPort, endpoint, {
+        method, headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: data === undefined ? undefined : JSON.stringify(data)
+    });
+    const bundleApi = '/api/enrollment/automatic/bundle';
+    const update = { secret: 'b'.repeat(64), filename: 'next-fleet-enroll.sh', origin: 'https://localhost:' + enrollmentPort,
+        validityDays: 1, accessTags: ['west', 'west'] };
+    assert.equal((await api('POST', bundleApi, update, statusToken)).status, 401);
+    assert.equal((await api('POST', bundleApi, { ...update, secret: 'a'.repeat(64) })).status, 409);
+    assert.equal((await api('POST', bundleApi, { ...update, accessTags: 'west' })).status, 400);
+    const updatedBundle = await api('POST', bundleApi, update);
+    assert.equal(updatedBundle.status, 201, updatedBundle.body);
+    const { filename, expiresAt, accessTags } = JSON.parse(updatedBundle.body);
+    assert.equal(filename, update.filename);
+    assert.deepEqual(accessTags, ['west']);
+    assert.ok(fs.existsSync(path.join(directory, 'enrollments', filename)));
+    assert.ok(!updatedBundle.body.includes(update.secret));
+    const enrollment = await api('GET', '/api/enrollment/settings');
+    assert.equal(enrollment.status, 200);
+    assert.deepEqual(JSON.parse(enrollment.body).automatic.bundle, { active: true, expiresAt, accessTags });
 });
 
 test('revoked gateway restoration requires device proof and successful relay updates', { timeout: 30000 }, async t => {
@@ -1042,12 +1066,16 @@ test('the management API covers the administrator pages with scoped tokens and a
     // Users: created users can sign in; the last enabled administrator is protected.
     const createdUser = await api('POST', '/api/users', { username: 'Alice', password: 'alice-password-1', role: 'admin' });
     assert.equal(createdUser.status, 201, createdUser.body);
-    assert.deepEqual(createdUser.json, { username: 'alice', role: 'admin', enabled: true, mfa: false, accessTags: [], groups: [] });
+    assert.deepEqual(createdUser.json, { username: 'alice', role: 'admin', effectiveRole: 'admin', enabled: true,
+        mfa: false, accessTags: [], groups: [] });
     assert.equal((await api('PATCH', '/api/users/alice', { enabled: false })).status, 409);
+    assert.equal((await api('PATCH', '/api/users/alice', { role: 'operator', enabled: false, accessTags: ['blocked'] })).status, 409);
+    assert.deepEqual((await api('GET', '/api/users/alice')).json, createdUser.json);
     assert.equal((await api('POST', '/api/users', { username: 'bob', password: 'bob-password-12', role: 'operator' })).status, 201);
-    const viewer = await api('PATCH', '/api/users/bob', { role: 'viewer', accessTags: ['north', 'depot'] });
-    assert.equal(viewer.json.role, 'viewer');
-    assert.deepEqual(viewer.json.accessTags, ['north', 'depot']);
+    assert.equal((await api('PATCH', '/api/users/bob', { role: 'viewer' })).status, 400);
+    const operator = await api('PATCH', '/api/users/bob', { role: 'operator', accessTags: ['north', 'depot'] });
+    assert.equal(operator.json.effectiveRole, 'operator');
+    assert.deepEqual(operator.json.accessTags, ['north', 'depot']);
     assert.equal((await api('PATCH', '/api/users/bob', { role: 'admin' })).json.role, 'admin');
     assert.equal((await api('PATCH', '/api/users/bob', { enabled: false })).json.enabled, false);
     assert.equal((await api('PUT', '/api/users/alice/password', { password: 'short' })).status, 400);

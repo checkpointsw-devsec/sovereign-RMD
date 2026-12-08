@@ -22,7 +22,7 @@ If you lose your phone, ask a portal administrator to reset your two-step verifi
 
 The **Gateways** page lists 50 gateways per page. Search by label, gateway ID, host name or IP address.
 
-A **Viewer** can find and open a gateway when at least one tag assigned to the viewer or any of their groups matches a tag on that gateway.
+An **Operator** can find and open a gateway when at least one tag from their account or any of their groups matches a gateway tag exactly, including case. **Administrators** can open any available gateway. If a gateway is missing from your list, ask your portal administrator to check your access tags or group membership.
 
 | Button | What it does |
 | --- | --- |

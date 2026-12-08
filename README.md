@@ -24,6 +24,8 @@ sudo systemctl enable --now docker
 
 Use a Linux server with Python 3.9+, the Compose plugin and Docker Engine 24 or newer with host networking. To install from source, run as root from the project folder.
 
+> **Plan fleet Web UI access before installing.** Wildcard mode gives every enrolled gateway its own hostname through one DNS record. Set `GATEWAY_PUBLIC_DOMAIN` to a suffix you control that meets the Public Suffix List requirements, point `*.<suffix>` at the reverse proxy in the DNS used by operators, and use a browser-trusted certificate covering the wildcard and portal address. [Wildcard DNS and TLS setup](docs/admin/admin-guide.md#6-remote-access-through-a-reverse-proxy)
+
 ```sh
 sudo python3 install-portal.py --dry-run   # preview
 sudo python3 install-portal.py             # install or upgrade
@@ -79,6 +81,7 @@ Back up by stopping the container and copying `data/` (database, `-wal`, `-shm`,
 
 - To move an older installation, stop the old portal and restore its backup before running the installer. Include the database with its `-wal`/`-shm` files, `enrollment.key` and the enrollment TLS files. Older Windows-based versions kept data in `%LOCALAPPDATA%\GatewayAccess\Portal`. [Backup and restore](docs/admin/admin-guide.md#backup-and-restore)
 - **Remote gateway web UIs** now use dedicated HTTPS hostnames. Configure DNS, certificate coverage and hostname settings before upgrading. [Remote access setup](docs/admin/admin-guide.md#6-remote-access-through-a-reverse-proxy)
+- **Gateway access roles** now use Administrator and Operator. Former Viewers become Operators and keep their tags and memberships. The migration adds existing unrestricted Operators to the `legacy-operator-access` group and tags existing gateway records to preserve their access. The migration uses an available suffix if the name is already in use. Set rollout tags on future enrollments and review the migrated group to narrow access where needed. [User and group access](docs/admin/admin-guide.md#7-users-roles-and-access)
 - **Legacy `gateways.json` registry:** copy it to `data/gateways.json` and add `GATEWAYS_FILE=/app/data/gateways.json` to `portal.env` for the first start. The portal imports it once in a single transaction, together with `gateways.json.addresses.json` if present. Remove the setting and the file afterwards. Invalid records, conflicting ports or malformed address data fail the whole import.
 - **Legacy enrollment JSON:** import it once with the container stopped:
 
@@ -155,6 +158,7 @@ Restart the container (`docker compose restart portal`) to start or reconfigure 
 2. Set the default gateway HTTPS host and port and the automatic port range. Each gateway reserves three ports (browser, HTTPS tunnel, SSH tunnel). The installer default `20000`–`32000` supports 4,000 registrations. Keep the range outside the ephemeral port range (`/proc/sys/net/ipv4/ip_local_port_range`) and free of other services.
 3. In **Enrollment → Global bundle**:
    - Generate a fresh secret, enter the reachable enrollment HTTPS URL and choose the validity (1–90 days).
+   - Enter **Access tags** for gateways registered through this bundle. Separate tags with commas.
    - Save. The bundle is written to `data/enrollments/`.
    - **Download bundle**, then **Delete from server**.
 4. Transfer the bundle securely to each gateway and run `sh automatic-enroll.sh` (`--once` for one connection). Both `ip` and Gaia-style `ifconfig` output are supported.
@@ -169,11 +173,13 @@ Restart the container (`docker compose restart portal`) to start or reconfigure 
 
 Anyone holding a current global bundle can enroll new gateways until the bundle expires or an administrator clicks **Revoke reusable bundle now**. Existing gateways require their own credential for recovery. Enrolled gateways keep working after the bundle is revoked.
 
+The portal supports one active global bundle. For successive rollouts, save a new bundle with each rollout’s tags once the previous wave has enrolled. Use individual profiles and tokens when different tag sets must enroll at the same time.
+
 The reusable installer stores its files in `~/.gateway-access/automatic` and keeps the assigned ID, private key and device token under `~/.ssh/gateway-access-automatic*`. Keep them private and persistent, and never copy them to another gateway. Re-running the bundle on an active gateway reuses its ID and credential. Regenerate and redistribute the global bundle after upgrading the portal (bundles embed the connector scripts), when rotating the secret, or when changing the identity source.
 
 ### Individual enrollment
 
-1. Create a profile in **Enrollment → Gateway profiles**: ID, HTTPS host and port, unique browser and tunnel ports, report port and optional CA path.
+1. Create a profile in **Enrollment → Gateway profiles** with the ID, **Access tags**, HTTPS host and port, unique browser and tunnel ports, report port and optional CA path.
 2. In **Enrollment → Individual tokens**, set a token (**Generate** or your own 64-character hexadecimal secret).
 3. The portal writes the bundle to `data/enrollments/`. Download it, transfer it and delete it from the server.
 
@@ -381,7 +387,7 @@ The administrator pages are also available as JSON endpoints on the same loopbac
 | `gateways` | `GET /api/gateways` (`?q=` search, `?page=`), `GET`/`PATCH /api/gateways/{id}` (`{"label":"…"}`), `POST`/`DELETE /api/gateways/{id}/access-tags`, `POST /api/gateways/{id}/remove` (unregistered gateways only), `POST /api/gateways/{id}/cleanup` (older registrations of the device) |
 | `unregister` | `DELETE /api/gateways/{id}` |
 | `profiles` | `GET /api/enrollment/profiles` (`?page=`), `GET`/`PUT`/`DELETE /api/enrollment/profiles/{id}` |
-| `enrollment` | `GET`/`PATCH /api/enrollment/settings`, `POST /api/enrollment/automatic/revoke` |
+| `enrollment` | `GET`/`PATCH /api/enrollment/settings`, `POST /api/enrollment/automatic/bundle`, `POST /api/enrollment/automatic/revoke` |
 | `bundles` | `GET /api/enrollment/bundles/{filename}` downloads a saved individual enrollment bundle |
 | `alerts` | `GET`/`PATCH /api/alerts`, `POST /api/alerts/test` |
 | `audit` | `GET /api/audit` (`?actor=`, `?gateway=`, `?event=` prefix, `?page=`) |
@@ -390,7 +396,7 @@ The administrator pages are also available as JSON endpoints on the same loopbac
 | `groups` | `GET`/`POST /api/groups`, `GET`/`PATCH`/`DELETE /api/groups/{group}`, `POST`/`DELETE /api/groups/{group}/access-tags`, `GET`/`POST`/`DELETE /api/groups/{group}/members` |
 
 - **Requests:** JSON bodies with `Content-Type: application/json` and no `Origin` header. Unknown fields return HTTP 400. Validation and conflicts match the portal pages, for example 409 for a port in use, the last enabled administrator or removing a gateway that is still registered.
-- **Access tags.** Send `accessTags` when creating or updating a viewer or group, saving an enrollment profile, or patching a gateway. Send an empty array on an update to clear its assigned tags. Use an `/access-tags` endpoint with a body such as `{"accessTags":["north","field"]}` to add tags with `POST` or remove them with `DELETE`. Both methods are safe to retry and return the updated gateway, user, or group. Tag matching is case sensitive.
+- **Access tags.** Send `accessTags` when creating or updating a user or group, saving an enrollment profile, or patching a gateway. Send an empty array on an update to clear its assigned tags. Use an `/access-tags` endpoint with a body such as `{"accessTags":["north","field"]}` to add tags with `POST` or remove them with `DELETE`. Both methods are safe to retry and return the updated gateway, user, or group. Tag matching is case sensitive.
 - **Updates:** `PATCH` changes only the fields you send. Send the editable fields for the endpoint and leave out read-only fields from `GET` responses. `PUT` on a profile creates it (201) or updates it (200).
 - **Secrets:** the relay password, webhook token (`webhook.token`) and SMTP password (`email.password`) are write-only. Responses show only `tokenSet` and `passwordSet`. Send `null` to remove a stored alert secret. A request that moves the webhook URL, or the SMTP host, port, security or user, must send the secret again (or `null`), so a stored secret is never sent to a new destination.
 - **Pages:** lists return 100 entries per page with `page` and `more`, starting at `?page=0`.
@@ -400,6 +406,8 @@ The administrator pages are also available as JSON endpoints on the same loopbac
 - Use the admin UI to issue enrollment tokens, generate or delete bundles, manage HTTPS certificate trust, and change your own account and two-step settings.
 
 `GET /api/gateways/status` takes precedence over the details route, so a gateway with the ID `status` is read from the list.
+
+Use `POST /api/enrollment/automatic/bundle` with the `enrollment` scope to save a new global bundle. Send a fresh 64-character hexadecimal `secret`, a `filename` ending in `-enroll.sh` and an enrollment HTTPS `origin`. Optionally send `validityDays` (1, 7, 30 or 90, default 7) and an `accessTags` array for the new gateways. The response is HTTP 201 with `filename`, `expiresAt` and `accessTags`. The current bundle and its tags are visible in `GET /api/enrollment/settings`. Use **Enrollment → Bundle files** to download the saved global bundle.
 
 After saving an individual bundle, create a named API token with the `bundles` scope in **Enrollment → API tokens**. The download endpoint returns JSON with `filename`, `encoding` set to `base64`, and `content` containing the encoded script. Run the [curl example](docs/download-enrollment-bundle.sh) on the portal host with `curl`, `jq`, and `base64` installed. It decodes the bundle into a mode `0600` file in the current directory.
 
@@ -418,9 +426,11 @@ api 'http://localhost:8081/api/audit?event=portal_login_failed' | jq '.entries[]
 
 ### Group access
 
-Create a group with `POST /api/groups` and a body such as `{"name":"north-ops","accessTags":["north"]}`. A name has 3–64 characters and starts with a letter or digit. It can contain letters, digits, dots, underscores and dashes. Names are stored in lowercase, and lookups are case insensitive. Group records contain `name` and `accessTags`. Use `PATCH /api/groups/{group}` with `name`, `accessTags`, or both to rename the group or replace its tags.
+Create a group with `POST /api/groups` and a body such as `{"name":"north-ops","role":"operator","accessTags":["north"]}`. A name has 3–64 characters and starts with a letter or digit. It can contain letters, digits, dots, underscores and dashes. Names are stored in lowercase, and lookups are case insensitive. Group records contain `name`, `role` (`operator` or `admin`) and `accessTags`. The default group role is `operator`. Use `PATCH /api/groups/{group}` with `name`, `role` or `accessTags` to update the group. Use `POST` or `DELETE` on `/api/groups/{group}/access-tags` to add or remove individual tags.
 
-Add members with `POST /api/groups/{group}/members` or remove them with `DELETE`. Both accept a JSON body such as `{"members":["alice","bob"]}` and return the first page of members. Get all memberships for a user in the `groups` array from `GET /api/users/{username}`. Deleting a group removes its shared access grants.
+Add members with `POST /api/groups/{group}/members` or remove them with `DELETE`. Both accept a JSON body such as `{"members":["alice","bob"]}` and return the first page of members. Deleting a group removes its shared access grants.
+
+User records from `GET /api/users/{username}` include their account `role`, `effectiveRole` after applying memberships, the names of their `groups`, and their direct `accessTags`. Use `PATCH /api/users/{username}` to set the account role or replace direct tags. Use `POST` or `DELETE` on `/api/users/{username}/access-tags` to add or remove individual direct tags.
 
 List groups with `GET /api/groups?page=0`, which returns `groups`, `page`, and `more`. List a group's members with `GET /api/groups/{group}/members?page=0`, which returns `members`, `page`, and `more`.
 
@@ -429,11 +439,11 @@ For example, use the `api` shell function above with a token scoped for `gateway
 ```sh
 api -X POST --data '{"accessTags":["north"]}' http://localhost:8081/api/gateways/lab/access-tags
 api -X DELETE --data '{"accessTags":["temporary"]}' http://localhost:8081/api/users/alice/access-tags
-api -X POST --data '{"name":"north-ops","accessTags":["north"]}' http://localhost:8081/api/groups
+api -X POST --data '{"name":"north-ops","role":"operator","accessTags":["north"]}' http://localhost:8081/api/groups
 api -X POST --data '{"members":["alice"]}' http://localhost:8081/api/groups/north-ops/members
 ```
 
-Group operations require a named token with the `groups` scope. Membership and tag changes take effect for viewers who are already signed in.
+Group operations require a named token with the `groups` scope. Changes involving an Administrator group also require the `users` scope. Group roles, membership and tag changes take effect during active sessions.
 
 ## Private gateway IP mapping
 
@@ -476,11 +486,11 @@ sudo systemctl daemon-reload && sudo systemctl enable --now gateway-connector.se
 
 ## Security model and hardening
 
-### Viewer access tags
+### User and group access
 
-Use the **Viewer** role to grant access to selected gateways. In **Users → Manage**, assign the viewer one or more access tags. Set tags on the rollout bundle or individual enrollment profile before registration, or edit the tags on a registered gateway under **Viewer access**.
+The portal has two roles. **Administrators** manage the portal and can open every available gateway. **Operators** can list and open a gateway’s web UI and SSH terminal when one of their direct or group tags matches a gateway tag exactly, including case.
 
-A viewer can list and open a gateway’s web UI and SSH terminal when at least one tag assigned to the viewer or any of their groups matches a gateway tag exactly, including case. Untagged gateways are hidden from viewers. Use the group API to assign shared tags and manage members. [Administrator guide](docs/admin/admin-guide.md#7-users-roles-and-access)
+Open **Groups** to create a group, set its role and shared access tags, and add or remove users. An Administrator group grants its members portal-wide administrative access. In **Users → Manage → Direct access tags**, assign additional tags to an individual. Set gateway tags on a rollout bundle or individual enrollment profile before registration, or edit them in **Manage gateway → Gateway access**. [Administrator guide](docs/admin/admin-guide.md#7-users-roles-and-access)
 
 ### Two-step verification
 

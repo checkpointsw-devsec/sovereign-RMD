@@ -109,7 +109,7 @@ async function startPortal(t) {
     throw new Error('Portal did not start: ' + stderr);
 }
 
-test('viewer access tags govern gateway search, direct access, and existing sessions', { timeout: 15000 }, async t => {
+test('operator access tags govern gateway search, direct access, and existing sessions', { timeout: 15000 }, async t => {
     const port = await startPortal(t);
     const get = (route, cookie) => request(port, route, { cookie });
     const post = (route, fields, cookie) => request(port, route, { cookie, fields });
@@ -132,9 +132,8 @@ test('viewer access tags govern gateway search, direct access, and existing sess
         assert.equal(response.status, 303, response.body);
         return signIn(username);
     };
-    const viewer = await createUser('viewer', 'viewer', 'north, south');
-    const untaggedViewer = await createUser('no-tags', 'viewer');
-    const operator = await createUser('operator', 'operator');
+    const viewer = await createUser('viewer', 'operator', 'north, south');
+    const untaggedViewer = await createUser('no-tags', 'operator');
 
     const dashboard = await get('/?page=2', viewer);
     assert.equal(dashboard.status, 200);
@@ -145,12 +144,10 @@ test('viewer access tags govern gateway search, direct access, and existing sess
     assert.match((await get('/?q=Hidden', viewer)).body, /No gateways match your search/);
     assert.match((await get('/?q=branch', viewer)).body, /Page 1 of 1 · 2 gateways/);
     assert.match((await get('/', untaggedViewer)).body, /No gateways available/);
-    for (const privileged of [admin, operator]) {
-        const unfiltered = await get('/?page=2', privileged);
-        assert.match(unfiltered.body, /Page 2 of 2 · 53 gateways/);
-        assert.match(unfiltered.body, />No tags yet</);
-        assert.equal((await get('/ssh?id=untagged', privileged)).status, 200);
-    }
+    const unfiltered = await get('/?page=2', admin);
+    assert.match(unfiltered.body, /Page 2 of 2 · 53 gateways/);
+    assert.match(unfiltered.body, />No tags yet</);
+    assert.equal((await get('/ssh?id=untagged', admin)).status, 200);
 
     assert.equal((await get('/ssh?id=north-gateway', viewer)).status, 200);
     assert.equal((await get('/ssh?id=north-gateway', untaggedViewer)).status, 404);
@@ -187,8 +184,16 @@ test('viewer access tags govern gateway search, direct access, and existing sess
     assert.doesNotMatch(remaining.body, />North branch</);
     const southTicket = await launch('south-gateway');
 
-    const update = await post('/users', { action: 'access-tags', username: 'viewer', accessTags: 'west' }, admin);
-    assert.equal(update.status, 303, update.body);
+    const userPage = await get('/users', admin);
+    assert.match(userPage.body, /Direct access tags/);
+    assert.match(userPage.body, /Add access tags/);
+    assert.match(userPage.body, /Remove access tags/);
+    const added = await post('/users', { action: 'add-access-tags', username: 'viewer', accessTags: 'west' }, admin);
+    assert.equal(added.status, 303, added.body);
+    assert.equal((await get('/ssh?id=hidden-0', viewer)).status, 200);
+    assert.equal((await get('/ssh?id=south-gateway', viewer)).status, 200);
+    const removed = await post('/users', { action: 'remove-access-tags', username: 'viewer', accessTags: 'south' }, admin);
+    assert.equal(removed.status, 303, removed.body);
     assert.equal((await request(port, southTicket.pathname + southTicket.search, { hostname: southTicket.host })).status, 403);
     assert.equal((await get('/ssh?id=south-gateway', viewer)).status, 404);
     assert.equal((await get('/ssh?id=hidden-0', viewer)).status, 200);
