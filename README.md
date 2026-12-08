@@ -6,20 +6,54 @@ Guides: [Administrator guide](docs/admin/admin-guide.md) (install and prepare th
 
 Gateway Access is a second, independent way to reach gateways. Each gateway keeps an outbound SSH tunnel to a relay. Authorized staff select a gateway in Chrome, Edge or Firefox and open its HTTPS web UI or an interactive SSH terminal through the portal. Browser SSH uses the gateway's Linux account and verifies the gateway's SSH host key. The portal runs on **Linux as a Docker container**.
 
-```text
-Browser ──HTTPS──► reverse proxy ──► portal container (127.0.0.1:8080) ──► relay loopback ports ──► gateway HTTPS / SSH
-                                                                              ▲
-                                            gateway ──outbound SSH───────────┘   (enrolls over HTTPS once)
-```
-
 ## Features
 
-- **Browser access.** Open a gateway’s HTTPS web UI or an interactive SSH terminal through its outbound tunnel. Browser SSH verifies the gateway’s host key.
-- **Gateway enrollment.** Use a reusable bundle for a fleet rollout or an individual bundle for a specific gateway. Each gateway generates its own tunnel key. [Enroll gateways](#enroll-gateways)
-- **Check Point Management deployment.** Download either saved bundle over HTTPS from an authorized Expert shell, send it encrypted to one managed Gaia gateway with `run-script`, and save a startup job for its connector. [Deployment script and instructions](docs/deployment/deployment-guide.md#deploy-from-a-check-point-management-server)
-- **Access control.** Manage Administrator and Operator roles, group membership, and group and individual access tags. [User and group access](#user-and-group-access)
-- **Fleet Web UI addressing.** Give each gateway a dedicated HTTPS hostname using one wildcard DNS record and certificate. [Wildcard DNS setup](docs/admin/admin-guide.md#6-remote-access-through-a-reverse-proxy)
-- **Administration and monitoring.** Review connector and tunnel status, audit activity and alerts. Use scoped API tokens for provisioning and administration. [Portal management API](#manage-the-portal-with-the-api)
+### Gateway access and inventory
+
+- **Browser Web UI and SSH.** Open a gateway’s HTTPS interface or interactive SSH terminal through its outbound tunnel. SSH uses the gateway’s own credentials and verifies its host key.
+- **Search and inventory.** Find gateways by label, ID, hostname, or IP address. See hostname, public IPv4 and IPv6, interface IP, and separate connector and tunnel status indicators. Address reports show when a value is last known. [Find a gateway](#find-a-gateway)
+- **Gateway details and tags.** Administrators can edit a gateway’s label and current access tags and inspect its enrollment and tunnel status. Current tags determine operator access.
+- **Gateway HTTPS trust.** Validate certificates through a CA, an automatically reported fingerprint, or a fingerprint verified and pinned by an administrator. [Trust a gateway HTTPS certificate](#trust-a-gateway-https-certificate)
+
+### Enrollment and gateway lifecycle
+
+- **Global enrollment.** Use one expiring reusable bundle across a rollout. Assign gateway IDs by a selected interface’s MAC or IPv4, or by public IPv4. The portal handles identity collisions and allocates ports. Each gateway generates its own tunnel key and gets its own device credential.
+- **Individual enrollment.** Prepare a gateway profile with a chosen ID, ports, HTTPS settings, access tags, and its own enrollment token. Save the bundle in the portal or generate it from the command line.
+- **Rollout tags.** Set access tags on the global bundle or individual profiles before enrolling. Manage access tags on registered gateways under **Manage gateway**. [Enroll gateways](#enroll-gateways)
+- **Connector startup.** Run the bundle once to validate a connection or run the installed connector with automatic reconnect. Use systemd, a Gaia startup job, or per-user cron for persistent operation. [Tunnel startup](docs/deployment/deployment-guide.md#5-keep-the-tunnel-running)
+- **Revoke and recover.** Revoke a reusable bundle or unregister one gateway. Gateway unregistration ends active web UI and SSH sessions for that device and removes its relay key. Re-enroll a revoked gateway, recover a lost tunnel key with the saved device credential when permitted, or remove old registrations and release ports. [Unregister and re-enroll](#unregister-and-re-enroll)
+
+### Check Point Management deployment
+
+- **Bundle download from Expert mode.** Download the saved global or individual bundle over HTTPS using an interactive portal administrator sign-in with two-step verification when enabled, or an existing administrator session. Use a local Management API login or a saved session, with private CA files when needed.
+- **Encrypted delivery over SIC.** Select one managed Gaia gateway by Management object name or UID. The helper uses Management `run-script` to send encrypted parts and verifies the assembled bundle’s SHA-256 checksum on Gaia.
+- **Connector and startup job.** Start the connector as Gaia `admin`, wait for a successful enrollment lease, and verify the saved `GatewayAccessTunnel` startup job. The job starts the installed profile after reboot. Use one profile per target. The helper checks for conflicting job commands or profiles.
+- **Deployment results.** The helper prints Management task IDs and, on success, the enrolled gateway ID and connector log path. Check **Connector online** and **Tunnel up** in the portal. [Deployment script and instructions](docs/deployment/deployment-guide.md#deploy-from-a-check-point-management-server)
+
+### Users, groups and sign-in
+
+- **Administrator and Operator roles.** Administrators manage the portal and all gateways. Operators can list and open gateways that share at least one current access tag with their effective tags.
+- **Shared and individual grants.** Add and remove group members, assign a group role, and add or remove group, direct user, and gateway access tags. Users can belong to multiple groups. An Administrator group grants portal-wide administrator access. Tag matches are case-sensitive, and changes apply to active sessions. [User and group access](#user-and-group-access)
+- **Account security.** Support optional or required authenticator-based two-step verification, password changes and resets, account disabling, session review and sign-out, idle and absolute session expiry, and sign-in throttling. [Security model and hardening](#security-model-and-hardening)
+
+### Monitoring, alerts and audit
+
+- **Gateway health.** Track the latest enrollment outcome, last connector lease, and relay tunnel state and duration. Read the same status through the monitoring API.
+- **Alerts.** Notify webhook, syslog or SIEM, and email destinations about tunnel downtime, recovery, and rekeying. Choose which channels also receive audit events, tune the downtime threshold, and test delivery. Events are sent in the background with retries. [Alert setup](docs/admin/admin-guide.md#alerts)
+- **Audit trail.** Review sign-ins, access and account activity, policy changes, registration, bundle downloads, and API use. Filter the audit API by actor, gateway, or event. The portal retains audit events for 400 days and emits JSON container logs. [Audit log](docs/admin/admin-guide.md#audit-log)
+
+### Provisioning and administration APIs
+
+- **Gateway and enrollment automation.** Register and unregister devices, read status, manage registry entries, labels and access tags, manage profiles and enrollment settings, and save or revoke the global bundle. Download saved individual bundles with the curl helper. [Provisioning API](#register-gateways-with-the-api) · [Individual bundle download](docs/download-enrollment-bundle.sh)
+- **Administrative automation.** Manage users, groups, roles, membership, tags, API tokens, alerts, and audit queries using scoped credentials. The provisioning and administration API runs on loopback. API token digests and usage are recorded by the portal. [Portal management API](#manage-the-portal-with-the-api)
+- **Connector API.** Gateways use the HTTPS enrollment listener to register and renew leases. Manually configured connectors can use a separate token to report their private interface address through the tunnel. [Private gateway IP mapping](#private-gateway-ip-mapping)
+
+### Hosting, networking and maintenance
+
+- **Linux installation.** Install or upgrade with Docker Compose from source or a registry image. The installer configures the enrollment TLS listener, OpenSSH relay and tunnel firewall, and optional Nginx HTTPS proxy. A separate relay is also supported. [Administrator guide](docs/admin/admin-guide.md)
+- **Fleet Web UI addressing.** In remote mode, use explicit per-gateway HTTPS hostnames or one wildcard DNS record and certificate. Gateway origins isolate browser cookies. Use per-gateway loopback addresses for local testing. [DNS and TLS setup](docs/admin/admin-guide.md#6-remote-access-through-a-reverse-proxy)
+- **Fleet sizing.** The default automatic port pool supports 4,000 registrations at three reserved ports per gateway. The test suite covers 10,000 synthetic registry entries and TLS lease requests, and up to 100 concurrent browser SSH and 100 HTTPS gateway sessions. [Capacity and operations](#capacity-operations-and-logging)
+- **State and upgrades.** Keep registry, settings, and audit data in SQLite with encrypted storage for sensitive credentials. Back up or restore the database and keys, import legacy configurations, and apply schema migrations at startup. [Backup and restore](docs/admin/admin-guide.md#backup-and-restore)
 
 ## how to install docker
 
@@ -32,6 +66,12 @@ sudo systemctl enable --now docker
 ## Install
 
 Use a Linux server with Python 3.9+, the Compose plugin and Docker Engine 24 or newer with host networking. To install from source, run as root from the project folder.
+
+```text
+Browser ──HTTPS──► reverse proxy ──► portal container (127.0.0.1:8080) ──► relay loopback ports ──► gateway HTTPS / SSH
+                                                                              ▲
+                                            gateway ──outbound SSH───────────┘   (enrolls over HTTPS once)
+```
 
 > **Plan fleet Web UI access before installing.** Wildcard mode gives every enrolled gateway its own hostname through one DNS record. Set `GATEWAY_PUBLIC_DOMAIN` to a suffix you control that meets the Public Suffix List requirements, point `*.<suffix>` at the reverse proxy in the DNS used by operators, and use a browser-trusted certificate covering the wildcard and portal address. [Wildcard DNS and TLS setup](docs/admin/admin-guide.md#6-remote-access-through-a-reverse-proxy)
 
