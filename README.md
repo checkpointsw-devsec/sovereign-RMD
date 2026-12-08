@@ -12,6 +12,15 @@ Browser ──HTTPS──► reverse proxy ──► portal container (127.0.0.1
                                             gateway ──outbound SSH───────────┘   (enrolls over HTTPS once)
 ```
 
+## Features
+
+- **Browser access.** Open a gateway’s HTTPS web UI or an interactive SSH terminal through its outbound tunnel. Browser SSH verifies the gateway’s host key.
+- **Gateway enrollment.** Use a reusable bundle for a fleet rollout or an individual bundle for a specific gateway. Each gateway generates its own tunnel key. [Enroll gateways](#enroll-gateways)
+- **Check Point Management deployment.** Download either saved bundle over HTTPS from an authorized Expert shell, send it encrypted to one managed Gaia gateway with `run-script`, and save a startup job for its connector. [Deployment script and instructions](docs/deployment/deployment-guide.md#deploy-from-a-check-point-management-server)
+- **Access control.** Manage Administrator and Operator roles, group membership, and group and individual access tags. [User and group access](#user-and-group-access)
+- **Fleet Web UI addressing.** Give each gateway a dedicated HTTPS hostname using one wildcard DNS record and certificate. [Wildcard DNS setup](docs/admin/admin-guide.md#6-remote-access-through-a-reverse-proxy)
+- **Administration and monitoring.** Review connector and tunnel status, audit activity and alerts. Use scoped API tokens for provisioning and administration. [Portal management API](#manage-the-portal-with-the-api)
+
 ## how to install docker
 
 ```sh
@@ -160,8 +169,10 @@ Restart the container (`docker compose restart portal`) to start or reconfigure 
    - Generate a fresh secret, enter the reachable enrollment HTTPS URL and choose the validity (1–90 days).
    - Enter **Access tags** for gateways registered through this bundle. Separate tags with commas.
    - Save. The bundle is written to `data/enrollments/`.
-   - **Download bundle**, then **Delete from server**.
+   - Download the bundle for manual transfer, or keep it in **Bundle files** for the Check Point Management Server script. Delete the saved file once your rollout no longer needs it.
 4. Transfer the bundle securely to each gateway and run `sh automatic-enroll.sh` (`--once` for one connection). Both `ip` and Gaia-style `ifconfig` output are supported.
+
+   For a managed Gaia gateway, the deployment script can download the bundle, start the tunnel and save a startup job. [Deploy from a Check Point Management Server](docs/deployment/deployment-guide.md#deploy-from-a-check-point-management-server)
 
 **How identities are assigned:**
 
@@ -414,6 +425,8 @@ After saving an individual bundle, create a named API token with the `bundles` s
 ```sh
 sh docs/download-enrollment-bundle.sh lab-enroll.sh 8081 < /path/to/bundle-api.token
 ```
+
+To start a Gaia gateway's tunnel through a Check Point Management Server, use the deployment script. It downloads either saved bundle type, deploys to the managed gateway over SIC and saves a Gaia startup job. [Deploy from a Check Point Management Server](docs/deployment/deployment-guide.md#deploy-from-a-check-point-management-server)
 
 ```sh
 read -rs GATEWAY_API_TOKEN && export GATEWAY_API_TOKEN

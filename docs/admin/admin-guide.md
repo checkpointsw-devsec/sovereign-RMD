@@ -256,7 +256,9 @@ read -rs SECRET && printf '%s' "$SECRET" | docker compose exec -T portal node Ge
 
 The bundle appears in **Enrollment → Bundle files**.
 
-**Enrollment → Bundle files** lists every bundle stored on the server. Delete bundles you no longer need.
+**Enrollment → Bundle files** lists every bundle stored on the server. For deployment through a Check Point Management Server, keep the selected global or individual bundle there until the deployment helper has downloaded it. Delete bundles you no longer need.
+
+Run the helper from Expert mode on the Management Server with access to a SIC-managed Gaia gateway. The download uses a portal administrator session, and Management Run Script transfers the encrypted bundle to the selected gateway. After a successful lease, the helper saves and verifies the Gaia `GatewayAccessTunnel` system-startup job. The job starts the installed connector as Gaia `admin` with its saved profile. [Deploy from a Check Point Management Server](../deployment/deployment-guide.md#deploy-from-a-check-point-management-server)
 
 ## 6. Remote access through a reverse proxy
 
@@ -345,6 +347,7 @@ Create tokens in **Enrollment → API tokens**:
 - Revoke unused tokens.
 - Use the `gateways` and `users` scopes to add or remove individual access tags on gateways and users. Use a named token with the `groups` scope to manage groups, roles, shared tags and membership. Changes involving an Administrator group also require the `users` scope.
 - Use the `profiles` scope to set tags on individual enrollment profiles or the `enrollment` scope to save a new global bundle with rollout tags. [Management API reference](../../README.md#manage-the-portal-with-the-api)
+- Use the `bundles` scope to download individual bundles through the loopback API. The Check Point deployment helper uses an administrator session to download either bundle type from **Enrollment → Bundle files**.
 - Treat a token with the `users` scope like an administrator account: it can create administrators. A `tokens` token can only create tokens with its own scopes or fewer, valid no longer than itself.
 
 Example, with the token read from the vault into the shell session only:

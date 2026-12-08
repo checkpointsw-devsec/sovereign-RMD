@@ -97,6 +97,31 @@ sh ~/<gateway>-enroll.sh --once
 
 The gateway gets the ID the administrators defined in its profile.
 
+### Deploy from a Check Point Management Server
+
+Save the current global or individual bundle in **Enrollment → Bundle files**. Copy the [deployment script](../deploy-checkpoint-bundle.sh) to the Management Server and run it from an authorized Expert shell. Use the portal's administrative HTTPS URL, the exact saved filename and the target's Management object name or UID. The target needs established SIC and outbound access to the enrollment listener and SSH relay.
+
+```sh
+bash deploy-checkpoint-bundle.sh \
+  --portal https://portal.example.com \
+  --bundle automatic-enroll.sh \
+  --target 'branch-lab-gateway'
+```
+
+For an individual deployment, change `--bundle` to the saved gateway-specific filename. The script prompts for the portal administrator password and two-step code when required. For unattended operation, supply an active administrator session with `--portal-cookies` and an existing Management login JSON file with `--management-session`. Use `--portal-ca` and `--management-ca` for private CAs. Use `--management-url` when the address in the Management login response differs from the HTTPS address on its certificate. Run `bash deploy-checkpoint-bundle.sh --help` for all options.
+
+**Features**
+
+- Downloads the saved global or individual bundle over HTTPS using an authenticated portal administrator session.
+- Encrypts the bundle for the target gateway, transfers it in parts through Management `run-script`, and checks its SHA-256 checksum on Gaia.
+- Starts the connector as Gaia `admin` and waits for a successful enrollment lease. Saves and verifies the `GatewayAccessTunnel` job in Gaia Clish with `system-startup` recurrence. At boot, the job launches the installed connector from the admin home directory.
+- Deploys to one managed Gaia gateway per run with one enrollment profile per target. The helper stops if the existing startup job uses a different command or profile.
+- Prints the Management task IDs and, on success, the enrolled gateway ID and connector log path.
+
+After deployment, find the printed gateway ID in the portal and verify **Connector online** and **Tunnel up**. [Check Point Management API](https://sc1.checkpoint.com/documents/latest/APIs/index.html#cli/run-script~v2.2.1) · [Gaia Job Scheduler](https://sc1.checkpoint.com/documents/R82/WebAdminGuides/EN/CP_R82_Gaia_AdminGuide/Content/Topics-GAG/Job-Scheduler-Gaia-Clish.htm)
+
+For Gaia startup commands and a manual cron entry, see the [tunnel startup guide](../../cron.md).
+
 ## 5. Keep the tunnel running
 
 The bundle installs everything under `~/.gateway-access/<id>/`. For the global bundle `<id>` is `automatic`; for an individual bundle it is the gateway ID. The tunnel must run at boot and restart if it stops.
