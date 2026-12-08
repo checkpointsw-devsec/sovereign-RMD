@@ -39,7 +39,7 @@ test('legacy registry and addresses migrate once and preserve trust, identity an
     fs.writeFileSync(file, contents);
     fs.writeFileSync(file + '.addresses.json', JSON.stringify({ lab: { ip: '192.168.10.20' } }));
     assert.deepEqual(registry.initialize(file, () => {}), { imported: true, count: 1 });
-    assert.deepEqual(registry.get('lab'), original);
+    assert.deepEqual(registry.get('lab'), { ...original, enrollmentTags: null });
     assert.deepEqual(registry.addresses().map(row => ({ ...row })), [{ gateway_id: 'lab', ip: '192.168.10.20' }]);
     assert.equal(fs.readFileSync(file, 'utf8'), contents);
     const edited = { ...original, label: 'Updated', webTrustedHost: undefined, revoked: false };
@@ -75,22 +75,46 @@ test('failed migration rolls back records, addresses and the initialization mark
 
 test('upgrading public IP reports preserves legacy addresses and persists observation times', t => {
     const { registry, store } = fixture(t);
-    const original = { ...gateway(), publicIpv4: '8.8.8.8', publicIpv6: null, webCertificateFingerprint: null };
+    const original = { ...gateway(), publicIpv4: '8.8.8.8', publicIpv6: null, webCertificateFingerprint: null,
+        accessTags: ['Current access'] };
     registry.add(original);
     store.db.exec(`
         ALTER TABLE gateways DROP COLUMN public_ipv4_observed_at;
         ALTER TABLE gateways DROP COLUMN public_ipv6_observed_at;
+        ALTER TABLE gateways DROP COLUMN enrollment_tags;
         PRAGMA user_version = 3;
     `);
     store.db.close();
     store.db = openDatabase(store.directory).db;
     const upgraded = new GatewayRegistry(store.db);
-    assert.deepEqual(upgraded.get('lab'), original);
-    const observed = { ...original, publicIpv4ObservedAt: Date.now() };
+    assert.deepEqual(upgraded.get('lab'), { ...original, enrollmentTags: null });
+    const observed = { ...original, publicIpv4ObservedAt: Date.now(), enrollmentTags: null };
     upgraded.replace(observed);
     store.db.close();
     store.db = openDatabase(store.directory).db;
     assert.deepEqual(new GatewayRegistry(store.db).get('lab'), observed);
+});
+
+test('first enrollment tag snapshots survive access edits and re-enrollment', t => {
+    const { registry, store } = fixture(t);
+    const tagged = { ...gateway(), accessTags: ['North'], enrollmentTags: [' North ', 'North'] };
+    registry.add(tagged);
+    assert.deepEqual(registry.get('lab').enrollmentTags, ['North']);
+    registry.replace({ ...gateway(), accessTags: ['Operations'] });
+    registry.replace({ ...gateway(), accessTags: ['Operations'], enrollmentTags: ['New bundle'] });
+
+    const pending = gateway('pending', 10100);
+    registry.add(pending);
+    assert.equal(registry.get('pending').enrollmentTags, null);
+    registry.replace({ ...pending, enrollmentTags: [] });
+    registry.replace({ ...pending, enrollmentTags: ['New bundle'] });
+
+    store.db.close();
+    store.db = openDatabase(store.directory).db;
+    const reopened = new GatewayRegistry(store.db);
+    assert.deepEqual(reopened.get('lab').enrollmentTags, ['North']);
+    assert.deepEqual(reopened.get('lab').accessTags, ['Operations']);
+    assert.deepEqual(reopened.get('pending').enrollmentTags, []);
 });
 
 test('database search is bounded, literal, stable and refreshed by identity, label and address changes', t => {
@@ -140,6 +164,28 @@ test('database search is bounded, literal, stable and refreshed by identity, lab
     registry.saveAddress(changed, '192.168.20.41');
     assert.equal(registry.search('192.168.20.40').total, 0);
     assert.equal(registry.search('2001:4860').total, 0);
+});
+
+test('search finds current and original tags without treating them as access grants', t => {
+    const { registry, store } = fixture(t);
+    registry.add({ ...gateway(), accessTags: ['Field München', 'Percent %_'], enrollmentTags: ['Legacy Ünicode'] });
+    registry.add({ ...gateway('other', 10100), accessTags: ['Operations'], enrollmentTags: ['Field München'] });
+    assert.deepEqual(registry.search('MÜNCHEN').ids, ['lab', 'other']);
+    assert.deepEqual(registry.search('LEGACY ÜNICODE').ids, ['lab']);
+    assert.deepEqual(registry.search('%_').ids, ['lab']);
+    assert.deepEqual(registry.search('mÜnchen', 2, ['Field München']), { ids: ['lab'], total: 1, page: 1, pageCount: 1 });
+    assert.deepEqual(registry.search('mÜnchen', 1, ['field münchen']).ids, []);
+    assert.deepEqual(registry.search('field München Percent').ids, []);
+
+    registry.replace({ ...registry.get('lab'), accessTags: ['Operations'] });
+    registry.saveAddress(registry.get('lab'), '192.168.10.20');
+    store.db.close();
+    store.db = openDatabase(store.directory).db;
+    const reopened = new GatewayRegistry(store.db);
+    assert.deepEqual(reopened.search('münchen').ids, ['other']);
+    assert.deepEqual(reopened.search('operations').ids, ['lab', 'other']);
+    assert.deepEqual(reopened.search('LEGACY ÜNICODE', 1, ['Operations']).ids, ['lab']);
+    assert.deepEqual(reopened.search('LEGACY ÜNICODE', 1, ['Legacy Ünicode']).ids, []);
 });
 
 test('fresh installations need no JSON file and do not import files introduced later', t => {

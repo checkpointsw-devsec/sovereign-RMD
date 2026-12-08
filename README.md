@@ -11,15 +11,15 @@ Gateway Access is a second, independent way to reach gateways. Each gateway keep
 ### Gateway access and inventory
 
 - **Browser Web UI and SSH.** Open a gateway’s HTTPS interface or interactive SSH terminal through its outbound tunnel. SSH uses the gateway’s own credentials and verifies its host key.
-- **Search and inventory.** Find gateways by label, ID, hostname, or IP address. See hostname, public IPv4 and IPv6, interface IP, and separate connector and tunnel status indicators. Address reports show when a value is last known. [Find a gateway](#find-a-gateway)
-- **Gateway details and tags.** Administrators can edit a gateway’s label and current access tags and inspect its enrollment and tunnel status. Current tags determine operator access.
+- **Search and inventory.** Find gateways by label, ID, hostname, IP address, enrollment tag, or access tag. See hostname, public IPv4 and IPv6, interface IP, and separate connector and tunnel status indicators. Address reports show when a value is last known. [Find a gateway](#find-a-gateway)
+- **Gateway details and tags.** Administrators can edit a gateway’s label and current access tags and see the original enrollment tags under **Manage gateway → Gateway access**. The original tags record how the gateway enrolled. Current tags determine operator access.
 - **Gateway HTTPS trust.** Validate certificates through a CA, an automatically reported fingerprint, or a fingerprint verified and pinned by an administrator. [Trust a gateway HTTPS certificate](#trust-a-gateway-https-certificate)
 
 ### Enrollment and gateway lifecycle
 
 - **Global enrollment.** Use one expiring reusable bundle across a rollout. Assign gateway IDs by a selected interface’s MAC or IPv4, or by public IPv4. The portal handles identity collisions and allocates ports. Each gateway generates its own tunnel key and gets its own device credential.
 - **Individual enrollment.** Prepare a gateway profile with a chosen ID, ports, HTTPS settings, access tags, and its own enrollment token. Save the bundle in the portal or generate it from the command line.
-- **Rollout tags.** Set access tags on the global bundle or individual profiles before enrolling. Manage access tags on registered gateways under **Manage gateway**. [Enroll gateways](#enroll-gateways)
+- **Rollout tags.** Set access tags on the global bundle or individual profiles before enrolling. Rerunning a freshly generated, valid global bundle on an automatically enrolled gateway with its saved device credential adds the bundle’s tags to its current access tags. [Enroll gateways](#enroll-gateways)
 - **Connector startup.** Run the bundle once to validate a connection or run the installed connector with automatic reconnect. Use systemd, a Gaia startup job, or per-user cron for persistent operation. [Tunnel startup](docs/deployment/deployment-guide.md#5-keep-the-tunnel-running)
 - **Revoke and recover.** Revoke a reusable bundle or unregister one gateway. Gateway unregistration ends active web UI and SSH sessions for that device and removes its relay key. Re-enroll a revoked gateway, recover a lost tunnel key with the saved device credential when permitted, or remove old registrations and release ports. [Unregister and re-enroll](#unregister-and-re-enroll)
 
@@ -305,11 +305,13 @@ Enter that verified fingerprint and a host name or IPv4 address on the certifica
 
 ## Find a gateway
 
-The dashboard is a table with 50 gateways per page, sorted by ID. Its columns are **Label**, **Status** (connector and tunnel), **Hostname**, **Public IPv4**, **Public IPv6**, **Interface IP**, **Open web UI** and **Open SSH**.
+The dashboard lists 50 gateways per page, sorted by ID. Its columns are **Status**, **Label**, **Hostname**, **Public IPv4**, **Public IPv6**, **Interface IP**, **Web UI** and **SSH**. Hover over the two icons in **Status** to read the connector and tunnel states.
 
-- For administrators the label opens **Manage gateway**. It shows the status (enrollment, last lease, tunnel), the display label, **HTTPS certificate**, and **Unregister…** or **Remove…**.
+- For administrators, the label opens **Manage gateway** for tags, status (enrollment, last lease, tunnel), the display label, **HTTPS certificate**, and **Unregister…** or **Remove…**.
+- Under **Gateway access**, **Enrollment tags** shows the tags assigned at first enrollment. **None** means the gateway enrolled with zero tags. **Not recorded** indicates the portal has no enrollment snapshot.
+- Administrators can view and edit the gateway’s current access tags under **Gateway access → Access tags**. Running a freshly generated, valid global bundle adds its tags at first registration or when rerun on an automatically enrolled gateway with its saved device credential.
 - **Clean up N older** appears next to the current registration of a device that enrolled more than once (same SSH host key and base ID, for example `gw7FCBF460` and `gw7FCBF460-591ea1e4`). It removes the older registrations with their profiles. Older registrations that are still active but offline are unregistered first; ones that are still connected are skipped.
-- **Search** matches label, host name, ID or address across the whole registry. It is case-insensitive, treats wildcards literally, recognizes equivalent IPv6 spellings and works without JavaScript.
+- **Search gateways** matches the label, host name, ID, address, enrollment tags and access tags of gateways visible to the signed-in user. Search is case-insensitive, treats wildcards literally, recognizes equivalent IPv6 spellings and works without JavaScript.
 
 The enrolled connector reports the local source address for its route to the relay with each lease. The dashboard shows it under **Interface IP** and marks reports older than a minute as **(last known)**.
 
@@ -363,7 +365,7 @@ Security events go to the **Audit log** (kept 400 days) and to the container log
 
 Unexpected errors go to stderr. Request bodies, passwords, cookies, tokens and URLs are not logged. The Compose file rotates container logs (10 × 20 MB); forward them to your SIEM.
 
-**Gateway status.** The **Status** column shows a tunnel badge (**Tunnel up**, or **Tunnel down** with its duration). **Manage gateway** shows:
+Open **Manage gateway → Status** from the gateway’s label to see the details behind the dashboard’s connector and tunnel icons.
 
 - **Enrollment:** the outcome of the latest enrollment (enrolled, re-enrolled, re-enrolled with a new tunnel key, or the last failure with its HTTP status), with its time.
 - **Last lease:** the connector's most recent lease check, kept across portal restarts.
@@ -435,7 +437,7 @@ The administrator pages are also available as JSON endpoints on the same loopbac
 
 | Scope | Endpoints |
 | --- | --- |
-| `gateways` | `GET /api/gateways` (`?q=` search, `?page=`), `GET`/`PATCH /api/gateways/{id}` (`{"label":"…"}`), `POST`/`DELETE /api/gateways/{id}/access-tags`, `POST /api/gateways/{id}/remove` (unregistered gateways only), `POST /api/gateways/{id}/cleanup` (older registrations of the device) |
+| `gateways` | `GET /api/gateways` (`?q=` search, including enrollment and access tags, `?page=`), `GET`/`PATCH /api/gateways/{id}` (`{"label":"…"}`), `POST`/`DELETE /api/gateways/{id}/access-tags`, `POST /api/gateways/{id}/remove` (unregistered gateways only), `POST /api/gateways/{id}/cleanup` (older registrations of the device) |
 | `unregister` | `DELETE /api/gateways/{id}` |
 | `profiles` | `GET /api/enrollment/profiles` (`?page=`), `GET`/`PUT`/`DELETE /api/enrollment/profiles/{id}` |
 | `enrollment` | `GET`/`PATCH /api/enrollment/settings`, `POST /api/enrollment/automatic/bundle`, `POST /api/enrollment/automatic/revoke` |
@@ -448,6 +450,7 @@ The administrator pages are also available as JSON endpoints on the same loopbac
 
 - **Requests:** JSON bodies with `Content-Type: application/json` and no `Origin` header. Unknown fields return HTTP 400. Validation and conflicts match the portal pages, for example 409 for a port in use, the last enabled administrator or removing a gateway that is still registered.
 - **Access tags.** Send `accessTags` when creating or updating a user or group, saving an enrollment profile, or patching a gateway. Send an empty array on an update to clear its assigned tags. Use an `/access-tags` endpoint with a body such as `{"accessTags":["north","field"]}` to add tags with `POST` or remove them with `DELETE`. Both methods are safe to retry and return the updated gateway, user, or group. Tag matching is case sensitive.
+- **Enrollment tags.** `GET /api/gateways` and `GET /api/gateways/{id}` return the read-only `enrollmentTags` array for tags assigned at first enrollment. An empty array records an enrollment with zero tags. A `null` value indicates the original tags were never recorded.
 - **Updates:** `PATCH` changes only the fields you send. Send the editable fields for the endpoint and leave out read-only fields from `GET` responses. `PUT` on a profile creates it (201) or updates it (200).
 - **Secrets:** the relay password, webhook token (`webhook.token`) and SMTP password (`email.password`) are write-only. Responses show only `tokenSet` and `passwordSet`. Send `null` to remove a stored alert secret. A request that moves the webhook URL, or the SMTP host, port, security or user, must send the secret again (or `null`), so a stored secret is never sent to a new destination.
 - **Pages:** lists return 100 entries per page with `page` and `more`, starting at `?page=0`.

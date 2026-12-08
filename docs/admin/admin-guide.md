@@ -225,7 +225,9 @@ Each gateway creates its own SSH key and device credential on first contact. The
 
 The portal supports one active global bundle. For successive rollouts, save a new bundle with each rollout’s tags once the previous wave has enrolled. Use individual profiles and tokens when different tag sets must enroll at the same time.
 
-Rerunning a current global bundle with the saved tunnel key and device credential reuses the registration and replaces a connector still running from an earlier run.
+Rerunning a global bundle with the saved tunnel key and device credential resumes the existing registration and replaces a connector still running from an earlier run. To add the bundle’s tags to an automatically enrolled gateway, run a freshly generated, valid global bundle. The portal adds them to the gateway’s existing **Access tags** as part of that run. **Enrollment tags** shows the first-registration record.
+
+A registered gateway can still resume its connection with its saved device credential if a bundle has expired or been revoked. Generate a fresh bundle to add tags. To make individual tag changes, open the gateway’s label on **Gateways** and edit **Gateway access → Access tags**.
 
 - **Lost tunnel key.** Recovery requires the saved device credential `~/.ssh/gateway-access-automatic.token`, the same gateway identity and SSH host fingerprint, a down tunnel and at least two minutes since the last lease. The portal keeps the ID and ports, replaces the relay key, and records `gateway_rekeyed` in the audit log and alerts.
 - **Lost device credential.** Unregister the old gateway, finish relay key cleanup if requested, and use **Prepare re-enrollment** to generate a fresh individual replacement bundle. Transfer it securely to the deployment team.
@@ -327,7 +329,9 @@ An **Administrator** group grants portal-wide administrator access to its member
 
 Use **Users → Add user** to create an account. Open **Users → Manage → Direct access tags** and use **Add access tags** or **Remove access tags** to change a user’s direct grants. Set an individual role under **Account role**. A direct Administrator role grants administrative access independently of group membership.
 
-Use **Enrollment → Global bundle → Access tags** or **Enrollment → Gateway profiles → Access tags** to assign tags before enrollment. New gateways inherit those tags at registration. For a registered gateway, open its label on **Gateways** and edit **Gateway access**. These tags control access immediately and are kept when the same gateway re-enrolls. Separate tags with commas and use the same spelling and case on the user or group and the gateway. An Operator needs at least one matching tag to access a gateway.
+Use **Enrollment → Global bundle → Access tags** or **Enrollment → Gateway profiles → Access tags** to assign tags before enrollment. New gateways inherit those tags at registration. Open the gateway’s label on **Gateways** and select **Gateway access → Access tags** to see or edit the tags that control access now. Changes take effect immediately. Separate tags with commas and use the same spelling and case on the user or group and the gateway. An Operator needs at least one matching tag to access a gateway.
+
+The read-only **Enrollment tags** field in **Manage gateway → Gateway access** shows the original tags from first registration. **None** means the gateway enrolled with zero tags. **Not recorded** indicates the portal has no enrollment snapshot, as with manual registrations and gateways enrolled before this feature. **Search gateways** matches current access tags and original enrollment tags without regard to case.
 
 - Set `PORTAL_REQUIRE_MFA=true` (the installer default) so every user must set up two-step verification at first sign-in.
 - If a user loses their device: **Users → Manage → Reset two-step verification**.
@@ -367,7 +371,7 @@ Every page under **Enrollment** (profiles, settings, the global bundle revocatio
 
 ### Gateway status
 
-The gateway list is a table. Its **Status** column shows **Connector online** or **Last seen …** (lease checks) and **Tunnel up**, or **Tunnel down** with its duration. The badge turns red once the tunnel has been down longer than the alert delay. Clicking the label opens **Manage gateway**, which adds:
+The first column, **Status**, has two icons for the connector and tunnel. Hover over them to see labels such as **Connector online**, **Last seen …**, **Tunnel up** or **Tunnel down** with its duration. When tunnel alerts are enabled, the tunnel icon turns red at the configured alert delay. Open the gateway’s label for detailed status in **Manage gateway**.
 
 - the latest enrollment outcome with time (including the error of a failed attempt);
 - the last lease;

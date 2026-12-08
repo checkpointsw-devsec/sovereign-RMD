@@ -390,6 +390,10 @@ test('HTTPS reusable enrollment isolates devices, and generated bundles retain i
     let simulateBusy = false;
     let retry;
     let automaticRequests = 0;
+    let leaseRequests = 0;
+    let supportsBundleTags = true;
+    const tagRequestStatuses = [];
+    const appliedBundleTags = [];
     const registry = new GatewayRegistry(store.db);
     const server = startEnrollmentServer(config, {
         readBody,
@@ -420,11 +424,22 @@ test('HTTPS reusable enrollment isolates devices, and generated bundles retain i
             if (registry.get(input.id)?.revoked) return { status: 410, error: 'This gateway was unregistered.' };
             return { status: 200, invite: invite(store.db.prepare('SELECT * FROM enrollment_profiles WHERE id = ?').get(input.id)) };
         },
-        lease(id) { return registry.get(id)?.revoked ? { status: 410, error: 'This gateway was unregistered.' } : { status: 204 }; },
+        lease(id) {
+            leaseRequests++;
+            return registry.get(id)?.revoked ? { status: 410, error: 'This gateway was unregistered.' } : { status: 204 };
+        },
+        applyBundleTags(id) {
+            if (!supportsBundleTags) return { status: 404, error: 'Unknown enrollment endpoint.' };
+            appliedBundleTags.push(id);
+            return { status: 204 };
+        },
         unregister(id) {
             registry.replace({ ...registry.get(id), revoked: true });
             return { status: 204 };
         }
+    });
+    server.on('request', (req, res) => {
+        if (req.url === '/api/enroll/automatic/access-tags') res.once('finish', () => tagRequestStatuses.push(res.statusCode));
     });
     await once(server, 'listening');
     t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
@@ -480,9 +495,9 @@ test('HTTPS reusable enrollment isolates devices, and generated bundles retain i
         const bundle = await prepareEnrollmentBundle(config, 'automatic', secret, 'automatic-enroll.sh',
             'https://localhost:' + port, directory, hostKeyFile, automaticSettings(store.db));
         bundle.save();
-        const run = () => new Promise((resolve, reject) => {
-            const child = spawn(shell, [path.join(directory, bundle.filename), '--once'], {
-                env: { ...process.env, HOME: directory, PATH: bin + ':/usr/bin:/bin', GATEWAY_PUBLIC_IP_LOOKUP: '' }
+        const run = (args = [path.join(directory, bundle.filename), '--once']) => new Promise((resolve, reject) => {
+            const child = spawn(shell, args, {
+                env: { ...process.env, HOME: directory, PATH: bin + ':/usr/bin:/bin', GATEWAY_PUBLIC_IP_LOOKUP: '', GATEWAY_APPLY_BOOTSTRAP_TAGS: '' }
             });
             child.stdin.end();
             let stderr = '';
@@ -496,19 +511,22 @@ test('HTTPS reusable enrollment isolates devices, and generated bundles retain i
             child.once('error', reject);
             child.once('exit', code => {
                 clearTimeout(timeout);
-                code === 0 ? resolve() : reject(new Error('Gateway bootstrap failed: ' + stdout + stderr));
+                code === 0 ? resolve(stderr) : reject(new Error('Gateway bootstrap failed: ' + stdout + stderr));
             });
         });
         simulateBusy = true;
         await run();
         assert.equal(retry, undefined);
+        assert.deepEqual(tagRequestStatuses, []);
         const readAssigned = () => fs.readFileSync(path.join(directory, '.ssh', 'gateway-access-automatic.assigned'), 'utf8').trim();
         const assigned = readAssigned();
         assert.match(assigned, /^gw7fcbf460-[a-f0-9]{8}$/);
         const count = store.db.prepare('SELECT COUNT(*) AS count FROM enrollment_profiles').get().count;
         const rotated = hash('rotated');
         store.db.prepare('UPDATE automatic_enrollment SET token_hash = ? WHERE id = 1').run(hash(rotated));
-        await run();
+        assert.match(await run(), /rejected this bundle for access tag updates/);
+        assert.deepEqual(tagRequestStatuses, [401]);
+        assert.deepEqual(appliedBundleTags, []);
         assert.equal(readAssigned(), assigned);
         assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM enrollment_profiles').get().count, count);
         const deviceSecret = fs.readFileSync(path.join(directory, '.ssh', 'gateway-access-automatic.token'), 'utf8');
@@ -522,6 +540,18 @@ test('HTTPS reusable enrollment isolates devices, and generated bundles retain i
         await run();
         assert.equal(registry.get(assigned).revoked, false);
         assert.equal(readAssigned(), assigned);
+        const automaticBeforeHealthyRerun = automaticRequests;
+        await run();
+        assert.deepEqual(tagRequestStatuses, [401, 204, 204]);
+        assert.deepEqual(appliedBundleTags, [assigned, assigned]);
+        assert.equal(automaticRequests, automaticBeforeHealthyRerun);
+        const installed = path.join(directory, '.gateway-access', 'automatic');
+        await run([path.join(installed, 'gateway-enrollment.sh'), 'enroll', '--once', path.join(installed, 'enrollment.profile')]);
+        assert.deepEqual(tagRequestStatuses, [401, 204, 204]);
+        supportsBundleTags = false;
+        assert.doesNotMatch(await run(), /(?:rejected this bundle|Could not apply bundle access tags)/);
+        assert.deepEqual(tagRequestStatuses, [401, 204, 204, 404]);
+        supportsBundleTags = true;
         const oldTunnelKey = registry.get(assigned).tunnelPublicKey;
         const assignedKeyPath = path.join(directory, '.ssh', 'gateway-access-' + assigned);
         const automaticKeyPath = path.join(directory, '.ssh', 'gateway-access-automatic');
@@ -551,8 +581,15 @@ test('HTTPS reusable enrollment isolates devices, and generated bundles retain i
             fs.unlinkSync(running);
         };
         fs.writeFileSync(path.join(directory, 'hold-ssh'), '');
+        const tagRequestsBeforeConnection = tagRequestStatuses.length;
         const firstConnector = run().then(() => 'exited', () => 'exited');
         await waitForConnector();
+        const leasesAtStartup = leaseRequests;
+        for (let attempt = 0; attempt < 250 && leaseRequests === leasesAtStartup; attempt++) {
+            await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        assert.ok(leaseRequests > leasesAtStartup, 'the connector must renew its lease');
+        assert.equal(tagRequestStatuses.length, tagRequestsBeforeConnection + 1);
         const pidFile = path.join(directory, '.gateway-access', 'automatic', 'enrollment.profile.pid');
         const firstPid = fs.readFileSync(pidFile, 'utf8').trim();
         const secondConnector = run().catch(() => undefined);

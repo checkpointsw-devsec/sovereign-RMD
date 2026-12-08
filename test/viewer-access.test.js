@@ -46,8 +46,9 @@ function terminal(port, id, cookie) {
 const sessionCookie = response => response.headers['set-cookie'][0].split(';')[0];
 
 const testGateways = [
-    ...Array.from({ length: 50 }, (_, index) => ['hidden-' + index, 'Hidden gateway ' + index]),
-    ['north-gateway', 'North branch'], ['south-gateway', 'South branch'], ['untagged', 'No tags yet']
+    ['hidden-0', 'Hidden gateway 0', ['north', 'private-rollout']],
+    ...Array.from({ length: 49 }, (_, index) => ['hidden-' + (index + 1), 'Hidden gateway ' + (index + 1)]),
+    ['north-gateway', 'North branch', ['spring-rollout']], ['south-gateway', 'South branch'], ['untagged', 'No tags yet']
 ];
 
 async function startPortal(t) {
@@ -74,10 +75,10 @@ async function startPortal(t) {
         if (nextPort === port) nextPort++;
         return nextPort++;
     };
-    fs.writeFileSync(registry, JSON.stringify(testGateways.map(([id, name]) => ({
+    fs.writeFileSync(registry, JSON.stringify(testGateways.map(([id, name, enrollmentTags]) => ({
         id, name, webHost: 'localhost', webPort: 443,
         browserPort: gatewayPort(), webTunnelPort: gatewayPort(), sshTunnelPort: gatewayPort(),
-        sshFingerprint: 'SHA256:' + 'A'.repeat(43)
+        sshFingerprint: 'SHA256:' + 'A'.repeat(43), enrollmentTags
     }))));
 
     child = spawn(process.execPath, [path.join(root, 'server.js')], {
@@ -143,6 +144,11 @@ test('operator access tags govern gateway search, direct access, and existing se
     assert.doesNotMatch(dashboard.body, />Hidden gateway|>No tags yet</);
     assert.match((await get('/?q=Hidden', viewer)).body, /No gateways match your search/);
     assert.match((await get('/?q=branch', viewer)).body, /Page 1 of 1 · 2 gateways/);
+    assert.match((await get('/?q=COMMON', viewer)).body, /Page 1 of 1 · 2 gateways/);
+    assert.match((await get('/?q=SPRING-ROLLOUT', viewer)).body, />North branch</);
+    assert.match((await get('/?q=PRIVATE-ROLLOUT', admin)).body, />Hidden gateway 0</);
+    assert.match((await get('/?q=PRIVATE-ROLLOUT', viewer)).body, /No gateways match your search/);
+    assert.match((await get('/?q=WEST', viewer)).body, /No gateways match your search/);
     assert.match((await get('/', untaggedViewer)).body, /No gateways available/);
     const unfiltered = await get('/?page=2', admin);
     assert.match(unfiltered.body, /Page 2 of 2 · 53 gateways/);

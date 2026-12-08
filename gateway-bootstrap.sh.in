@@ -112,4 +112,7 @@ for file in $files; do
 done
 rmdir -- "$staging"
 trap - EXIT HUP INT TERM
+if [ -n "${bootstrap_identity_mode:-}" ]; then
+    GATEWAY_APPLY_BOOTSTRAP_TAGS=1 exec sh "$enrollment" enroll "$@" "$profile"
+fi
 exec sh "$enrollment" enroll "$@" "$profile"

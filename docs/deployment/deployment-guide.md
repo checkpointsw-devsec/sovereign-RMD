@@ -20,7 +20,7 @@ If you lose your phone, ask a portal administrator to reset your two-step verifi
 
 ## 2. Find and open a gateway
 
-The **Gateways** page lists 50 gateways per page. Search by label, gateway ID, host name or IP address.
+The **Gateways** page lists 50 gateways per page. Use **Search gateways** to find a gateway by label, ID, host name, IP address, enrollment tag or access tag. Search matches tags without regard to case.
 
 An **Operator** can find and open a gateway when at least one tag from their account or any of their groups matches a gateway tag exactly, including case. **Administrators** can open any available gateway. If a gateway is missing from your list, ask your portal administrator to check your access tags or group membership.
 
@@ -28,11 +28,11 @@ An **Operator** can find and open a gateway when at least one tag from their acc
 | --- | --- |
 | **Open web UI** | Opens the gateway's web interface (for example the Gaia Portal) in a new tab. In remote mode it uses the gateway's dedicated HTTPS hostname. Sign in with the gateway's own credentials. |
 | **Open SSH** | Opens a terminal in the browser. Enter the gateway's Linux username and password. The portal checks the gateway's SSH host key automatically. |
-| Label | Administrators can open **Manage gateway** to edit the label and access tags, check status and the HTTPS certificate, or unregister the gateway. Hover over the label to see the gateway ID. |
+| Label | Administrators can open **Manage gateway** to view **Enrollment tags** and edit current **Access tags** under **Gateway access**. They can also edit the label, check status and the HTTPS certificate, or unregister the gateway. Hover over the label to see the gateway ID. |
 
-The badges in the **Status** column:
+Hover over the connector and tunnel icons in the first column, **Status**, to read their labels.
 
-| Badge | Meaning |
+| Status label | Meaning |
 | --- | --- |
 | **Connector online** | The gateway checked in within the last minute. |
 | **Last seen … ago** | The tunnel is down or the gateway lost connectivity. |
@@ -77,7 +77,7 @@ Check the following:
    ```
 
    The script creates the gateway's own SSH key and device credential, reads its identity (for example MAC `00:1C:7F:CB:F4:60` gives a new gateway the ID `gw7fcbf460`), enrolls and opens the tunnel. Press Ctrl+C when you have checked step 3.
-3. In the portal, search for the gateway ID or host name. Check **Connector online**, then open the web UI and SSH.
+3. In the portal, search for the gateway ID or host name. Check that the connector icon shows **Connector online**, then open the web UI and SSH.
 4. Keep the tunnel running permanently (see [section 5](#5-keep-the-tunnel-running)).
 5. Delete the bundle from the gateway once enrollment works:
 
@@ -85,7 +85,7 @@ Check the following:
    rm ~/automatic-enroll.sh
    ```
 
-Rerunning a current bundle with the saved tunnel key and device credential keeps the same ID, ports and key, and replaces a connector still running from an earlier run. Keep both files in the tunnel account's home directory for recovery. [Re-enroll a gateway](#7-re-enroll-a-gateway)
+Rerunning a current bundle with the saved tunnel key and device credential keeps the same ID, ports and key, and replaces a connector still running from an earlier run. A freshly generated, valid global bundle adds its tags to the existing gateway’s **Access tags** when you rerun it. Keep the saved tunnel key and device credential in the tunnel account's home directory for recovery. [Re-enroll a gateway](#7-re-enroll-a-gateway)
 
 ### Individual bundle (one named gateway)
 
@@ -147,7 +147,7 @@ sudo journalctl -u gateway-access.service -f
 
 On gateways without systemd, run the same `ExecStart` command with the platform's approved startup method. Ask the gateway platform team which one to use.
 
-Check the tunnel after a reboot: the portal should show **Connector online** within about a minute.
+Check the tunnel after a reboot. The connector icon should show **Connector online** within about a minute.
 
 To stop public-IP lookups (the connector asks ipify for the gateway's public address), set `GATEWAY_PUBLIC_IP_LOOKUP=off` for the service.
 
@@ -205,5 +205,5 @@ When you decommission the hardware, also stop and disable the service, then remo
 | **Open web UI** is unavailable after an upgrade | Open a fresh link from the portal. Ask an administrator to check the gateway's HTTPS hostname assignment if the portal still reports it unavailable. |
 | SSH says "credentials, or host key rejected" | Wrong Linux username or password. If the gateway's SSH host key changed (for example after a reinstall), it must be enrolled again. |
 | SSH shows **Disconnected** right after **Connect** | You may already have 10 terminals open (the per-user limit); close some. Otherwise check that the gateway shows **Connector online**. |
-| The gateway is missing from the list | Search by ID, host name or IP. If it is still missing, ask an administrator to confirm it is registered and your account has access. |
+| The gateway is missing from the list | Search by ID, host name, IP address or tag. If it is still missing, ask an administrator to confirm it is registered and your account has access. |
 | The browser warns about the certificate | The portal uses a self-signed certificate until the administrators install their own. Check with them before accepting it. |

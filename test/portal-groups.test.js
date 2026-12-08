@@ -60,7 +60,7 @@ test('role migration preserves users, group membership and access to existing ga
     `);
     store.reopen();
 
-    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 7);
+    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 8);
     assert.deepEqual(store.db.prepare('PRAGMA foreign_key_check').all(), []);
     const groups = new PortalGroups(store.db);
     assert.deepEqual(groups.groupsForUser('alice'), ['branch-team']);

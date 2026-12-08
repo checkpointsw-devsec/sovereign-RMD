@@ -5,7 +5,7 @@ process.env.GATEWAY_DEVELOPMENT_PLATFORM ||= 'true';
 
 const assert = require('node:assert/strict');
 const { spawn, execFileSync } = require('node:child_process');
-const { createHash } = require('node:crypto');
+const { createHash, generateKeyPairSync } = require('node:crypto');
 const { once } = require('node:events');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -30,6 +30,13 @@ const portalOrigin = 'https://' + portalHost;
 const gatewayPublicDomain = 'github.io';
 const cert = require.resolve('ssh2/test/fixtures/https_cert.pem');
 const key = require.resolve('ssh2/test/fixtures/https_key.pem');
+
+function newTunnelKey() {
+    const { publicKey } = generateKeyPairSync('ed25519');
+    const bytes = Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url');
+    const header = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32])]);
+    return 'ssh-ed25519 ' + Buffer.concat([header, bytes]).toString('base64');
+}
 
 function setupTokenFrom(child) {
     let output = '';
@@ -338,12 +345,13 @@ test('revoked gateway restoration requires device proof and successful relay upd
         fs.rmSync(directory, { recursive: true, force: true });
     });
     const ports = [];
-    for (let index = 0; index < 6; index++) {
+    for (let index = 0; index < 10; index++) {
         const probe = net.createServer();
         ports.push(await listen(probe));
         await new Promise(resolve => probe.close(resolve));
     }
-    const [port, enrollmentPort, browserStart, legacyBrowserPort, legacyWebPort, legacySshPort] = ports;
+    const [port, enrollmentPort, browserStart, legacyBrowserPort, legacyWebPort, legacySshPort,
+        individualBrowserPort, individualWebPort, individualSshPort, individualReportPort] = ports;
     const hostKey = path.join(directory, 'relay.pub');
     const publicKey = fs.readFileSync(require.resolve('ssh2/test/fixtures/keyParser/openssh_new_ed25519.pub'), 'utf8')
         .trim().split(/\s+/).slice(0, 2).join(' ');
@@ -368,11 +376,23 @@ test('revoked gateway restoration requires device proof and successful relay upd
     const legacySecret = 'e'.repeat(64);
     const aliasSecret = 'f'.repeat(64);
     saveProfile(store.db, legacyId, { tokenHash: digest(legacySecret) });
+    const individualId = 'individual-lab';
+    const individualSecret = '1'.repeat(64);
+    const individualTags = ['individual <pilot>'];
+    saveProfile(store.db, individualId, {
+        name: 'Individual lab', webHost: 'localhost', webPort: 443, browserPort: individualBrowserPort,
+        webTunnelPort: individualWebPort, sshTunnelPort: individualSshPort, reportRelayPort: individualReportPort,
+        tokenHash: digest(individualSecret), accessTags: individualTags
+    });
     // Before case checks were added, multiple profiles could use the same ID with different casing.
     store.db.prepare('INSERT INTO enrollment_profiles (id, token_hash) VALUES (?, ?)').run(aliasId, digest(aliasSecret));
+    const legacyKey = newTunnelKey();
     registryStore.add({ id: legacyId, name: 'Legacy lab', webHost: 'localhost', webPort: 443,
         browserPort: legacyBrowserPort, webTunnelPort: legacyWebPort, sshTunnelPort: legacySshPort,
-        sshFingerprint: 'SHA256:' + 'D'.repeat(43), relayBinding: {}, revoked: false });
+        reportRelayPort: enrollmentPort, tunnelPublicKey: legacyKey, sshFingerprint: 'SHA256:' + 'D'.repeat(43),
+        relayBinding: {}, revoked: false });
+    store.db.prepare('INSERT INTO automatic_enrollment_devices (tunnel_public_key, gateway_id) VALUES (?, ?)')
+        .run(legacyKey, legacyId);
     store.db.prepare('UPDATE automatic_enrollment SET token_hash = ?, access_tags = ? WHERE id = 1')
         .run(digest(globalSecret), JSON.stringify(['field', 'north']));
     const failRelay = path.join(directory, 'fail-relay');
@@ -448,6 +468,14 @@ test('revoked gateway restoration requires device proof and successful relay upd
     const record = () => store.db.prepare('SELECT * FROM gateways WHERE id = ?').get(id);
     const browserPort = record().browser_port;
     assert.deepEqual(JSON.parse(record().access_tags), ['field', 'north']);
+    assert.deepEqual(registryStore.get(id).enrollmentTags, ['field', 'north']);
+    const individualInput = { id: individualId, sshFingerprint: 'SHA256:' + 'I'.repeat(43), tunnelPublicKey: newTunnelKey() };
+    fs.writeFileSync(failRelay, '');
+    assert.equal((await enroll('', individualSecret, individualInput)).status, 502);
+    assert.equal(registryStore.get(individualId).enrollmentPending, true);
+    fs.unlinkSync(failRelay);
+    assert.equal((await enroll('', individualSecret, individualInput)).status, 200);
+    assert.deepEqual(registryStore.get(individualId).enrollmentTags, individualTags);
     const setup = await request(port, 'localhost:' + port, '/setup', {
         method: 'POST', headers: { Origin: 'http://localhost:' + port },
         body: new URLSearchParams({
@@ -461,6 +489,13 @@ test('revoked gateway restoration requires device proof and successful relay upd
     });
     assert.equal(login.status, 303);
     const cookie = login.headers['set-cookie'][0].split(';')[0];
+    const page = endpoint => request(port, 'localhost:' + port, endpoint, { headers: { Cookie: cookie } });
+    const individualSearch = await page('/?q=' + encodeURIComponent('<PILOT>'));
+    assert.match(individualSearch.body, /Page 1 of 1 · 1 gateways/);
+    assert.match(individualSearch.body, />Individual lab<\/a>/);
+    assert.match((await page('/gateway?id=' + individualId)).body, /<dt>Enrollment tags<\/dt><dd>individual &lt;pilot&gt;<\/dd>/);
+    assert.match((await page('/gateway?id=' + legacyId)).body, /<dt>Enrollment tags<\/dt><dd><span class="muted">Not recorded<\/span><\/dd>/);
+    assert.match((await page('/gateway?id=' + id)).body, /<dt>Enrollment tags<\/dt><dd>field, north<\/dd>/);
     const deleteAlias = await request(port, 'localhost:' + port, '/enrollment-profiles', {
         method: 'POST', headers: { Cookie: cookie, Origin: 'http://localhost:' + port },
         body: new URLSearchParams({ action: 'delete', id: aliasId }).toString()
@@ -520,6 +555,7 @@ test('revoked gateway restoration requires device proof and successful relay upd
     };
     const publicAddresses = await inventory();
     assert.deepEqual(publicAddresses.accessTags, ['field', 'north']);
+    assert.deepEqual(publicAddresses.enrollmentTags, ['field', 'north']);
     assert.equal(publicAddresses.publicIpv4ObservedAt, new Date(observedIpv4).toISOString());
     assert.equal(publicAddresses.publicIpv4Current, true);
     assert.equal(publicAddresses.publicIpv6ObservedAt, new Date(observedIpv6).toISOString());
@@ -529,6 +565,13 @@ test('revoked gateway restoration requires device proof and successful relay upd
     assert.equal(disabledIpv4.publicIpv4, null);
     assert.equal(disabledIpv4.publicIpv4ObservedAt, null);
     assert.equal(disabledIpv4.publicIpv4Current, false);
+    const editedTags = await request(port, 'localhost:' + port, '/gateway-access-tags?id=' + id, {
+        method: 'POST', headers: { Cookie: cookie, Origin: 'http://localhost:' + port },
+        body: new URLSearchParams({ accessTags: 'west' }).toString()
+    });
+    assert.equal(editedTags.status, 303);
+    assert.deepEqual((await inventory()).accessTags, ['west']);
+    assert.deepEqual((await inventory()).enrollmentTags, ['field', 'north']);
 
     fs.writeFileSync(failRelay, '');
     assert.equal((await enroll('/unregister', deviceSecret, { id })).status, 502);
@@ -577,7 +620,55 @@ test('revoked gateway restoration requires device proof and successful relay upd
         .run(digest(currentGlobal), JSON.stringify(['replacement']));
     assert.equal((await enroll('/automatic', globalSecret, renewed)).status, 401);
     assert.equal((await enroll('/automatic', currentGlobal, renewed)).status, 200);
-    assert.deepEqual(JSON.parse(record().access_tags), ['field', 'north']);
+    assert.deepEqual(registryStore.get(id).accessTags, ['west']);
+    assert.deepEqual(registryStore.get(id).enrollmentTags, ['field', 'north']);
+
+    const tagRoute = '/automatic/access-tags';
+    const tagRequest = { id, bundleSecret: currentGlobal };
+    assert.equal((await enroll(tagRoute, renewedSecret, { ...tagRequest, accessTags: ['forged'] })).status, 400);
+    assert.equal((await enroll(tagRoute, renewedSecret, { ...tagRequest, bundleSecret: globalSecret })).status, 401);
+    assert.equal((await enroll(tagRoute, deviceSecret, tagRequest)).status, 401);
+    assert.equal((await enroll(tagRoute, currentGlobal, tagRequest)).status, 401);
+    assert.equal((await enroll(tagRoute, individualSecret, { ...tagRequest, id: individualId })).status, 404);
+    store.db.prepare('UPDATE automatic_enrollment SET token_expires_at = ? WHERE id = 1').run(Date.now() - 1000);
+    assert.equal((await enroll(tagRoute, renewedSecret, tagRequest)).status, 401);
+    assert.deepEqual(registryStore.get(id).accessTags, ['west']);
+    store.db.exec('UPDATE automatic_enrollment SET token_expires_at = NULL WHERE id = 1');
+    assert.equal((await enroll(tagRoute, renewedSecret, tagRequest)).status, 204);
+    assert.equal((await enroll(tagRoute, renewedSecret, tagRequest)).status, 204);
+    assert.deepEqual(registryStore.get(id).accessTags, ['west', 'replacement']);
+    assert.deepEqual(registryStore.get(id).enrollmentTags, ['field', 'north']);
+    const changeLegacyBinding = store.db.prepare('UPDATE automatic_enrollment_devices SET tunnel_public_key = ? WHERE gateway_id = ?');
+    changeLegacyBinding.run(newTunnelKey(), legacyId);
+    assert.equal((await enroll(tagRoute, legacySecret, { ...tagRequest, id: legacyId })).status, 404);
+    changeLegacyBinding.run(legacyKey, legacyId);
+    assert.equal((await enroll(tagRoute, legacySecret, { ...tagRequest, id: legacyId })).status, 204);
+    assert.equal(registryStore.get(legacyId).enrollmentTags, null);
+    const accessTagMatches = await page('/?q=REPLACEMENT');
+    assert.match(accessTagMatches.body, /Page 1 of 1 · 2 gateways/);
+    assert.ok(accessTagMatches.body.includes('href="/gateway?id=' + id + '"'));
+    assert.ok(accessTagMatches.body.includes('href="/gateway?id=' + legacyId + '"'));
+    const enrollmentTagMatches = await page('/?q=FIELD');
+    assert.match(enrollmentTagMatches.body, /Page 1 of 1 · 1 gateways/);
+    assert.ok(enrollmentTagMatches.body.includes('href="/gateway?id=' + id + '"'));
+    const searchInventory = async query => {
+        const response = await request(port, 'localhost:' + port, '/api/gateways?q=' + encodeURIComponent(query), {
+            headers: { Authorization: 'Bearer ' + reader }
+        });
+        assert.equal(response.status, 200);
+        return JSON.parse(response.body).gateways.map(gateway => gateway.id).sort();
+    };
+    assert.deepEqual(await searchInventory('FIELD'), [id]);
+    assert.deepEqual(await searchInventory('REPLACEMENT'), [id, legacyId].sort());
+    assert.match((await page('/gateway?id=' + legacyId)).body, /name="accessTags" value="replacement"/);
+    assert.match((await page('/gateway?id=' + id)).body, /name="accessTags" value="west, replacement"/);
+    const removedTag = await request(port, 'localhost:' + port, '/gateway-access-tags?id=' + id, {
+        method: 'POST', headers: { Cookie: cookie, Origin: 'http://localhost:' + port },
+        body: new URLSearchParams({ accessTags: 'west' }).toString()
+    });
+    assert.equal(removedTag.status, 303);
+    assert.equal((await enroll('/lease', renewedSecret, { id })).status, 204);
+    assert.deepEqual(registryStore.get(id).accessTags, ['west']);
 });
 
 test('a gateway that lost its key re-enrolls under its ID, and status and alerts report it', { timeout: 30000 }, async t => {
@@ -693,21 +784,16 @@ test('a gateway that lost its key re-enrolls under its ID, and status and alerts
         req.on('error', reject);
         req.end(JSON.stringify(body));
     });
-    const newKey = () => {
-        const { publicKey } = require('node:crypto').generateKeyPairSync('ed25519');
-        const bytes = Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url');
-        const header = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32])]);
-        return 'ssh-ed25519 ' + Buffer.concat([header, bytes]).toString('base64');
-    };
     const original = {
-        id: 'automatic', tunnelPublicKey: newKey(), sshFingerprint: 'SHA256:' + 'R'.repeat(43), deviceSecret: 'b'.repeat(64),
+        id: 'automatic', tunnelPublicKey: newTunnelKey(), sshFingerprint: 'SHA256:' + 'R'.repeat(43), deviceSecret: 'b'.repeat(64),
         identityMode: 'interface-mac', interfaceName: 'Mgmt', identityValue: '00:1C:7F:CB:F4:60'
     };
     const first = await enroll('/automatic', globalSecret, original);
     assert.equal(first.status, 201, first.body);
     const id = first.body.split('\n')[1];
+    assert.deepEqual(new GatewayRegistry(store.db).get(id).enrollmentTags, []);
     // The gateway has not leased and its tunnel is down (offline).
-    const recreated = { ...original, tunnelPublicKey: newKey(), deviceSecret: 'c'.repeat(64) };
+    const recreated = { ...original, tunnelPublicKey: newTunnelKey(), deviceSecret: 'c'.repeat(64) };
     const denied = await enroll('/automatic', globalSecret, recreated);
     assert.equal(denied.status, 403, denied.body);
     assert.match(denied.body, /requires the existing device credential/);
@@ -724,7 +810,7 @@ test('a gateway that lost its key re-enrolls under its ID, and status and alerts
     assert.equal((await enroll('/lease', original.deviceSecret, { id })).status, 401);
     assert.equal((await enroll('/lease', recreated.deviceSecret, { id })).status, 204);
     // Online now: another new key for the same device is refused instead of creating a duplicate.
-    const third = await enroll('/automatic', globalSecret, { ...recreated, tunnelPublicKey: newKey() });
+    const third = await enroll('/automatic', globalSecret, { ...recreated, tunnelPublicKey: newTunnelKey() });
     assert.equal(third.status, 409);
     assert.match(third.body, /still connected with its previous key/);
     assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM gateways').get().count, 1);
@@ -830,7 +916,11 @@ test('the gateway table offers cleanup of older registrations and removal of unr
     }
     const list = (await get('/')).body;
     assert.equal((list.match(/Clean up \d+ older/g) || []).length, 1);
-    assert.match(list, /Manage gw7FCBF460-591ea1e4">gw7FCBF460-591ea1e4<\/a><\/td><td><div class="badges">.*?Clean up 2 older/);
+    const cleanupRow = list.split('<tr>').find(row => row.includes('Manage gw7FCBF460-591ea1e4"'));
+    assert.ok(cleanupRow);
+    const [, labelCell] = cleanupRow.split('</td>');
+    assert.match(labelCell, /^<td class="gateway-label">/);
+    assert.match(labelCell, /Clean up 2 older/);
     assert.match((await get('/gateway?id=gw7FCBF460-591ea1e4')).body, /2 older registrations[^]*Clean them up/);
     // Removal needs an unregistered gateway.
     assert.equal((await post('/gateway-remove?id=lab', {}, cookie)).status, 409);
@@ -989,6 +1079,7 @@ test('the management API covers the administrator pages with scoped tokens and a
     // Gateways: list, search, details, label, unregister and removal.
     const listed = await api('GET', '/api/gateways?q=bran');
     assert.deepEqual(listed.json.gateways.map(gateway => gateway.id), ['branch']);
+    assert.equal(listed.json.gateways[0].enrollmentTags, null);
     assert.equal(listed.json.total, 1);
     assert.equal((await api('PATCH', '/api/gateways/lab', { label: 'Lab North', name: 'x' })).status, 400);
     const labelled = await api('PATCH', '/api/gateways/lab', { label: 'Lab North', accessTags: ['north', 'lab'] });
@@ -996,7 +1087,9 @@ test('the management API covers the administrator pages with scoped tokens and a
     assert.equal(labelled.json.label, 'Lab North');
     assert.equal(labelled.json.name, 'lab gateway');
     assert.deepEqual(labelled.json.accessTags, ['north', 'lab']);
+    assert.equal(labelled.json.enrollmentTags, null);
     assert.equal((await api('PATCH', '/api/gateways/lab', { label: 'Ignored', accessTags: 'north' })).status, 400);
+    assert.equal((await api('PATCH', '/api/gateways/lab', { enrollmentTags: ['forged'] })).status, 400);
     assert.equal((await api('GET', '/api/gateways/lab')).json.label, 'Lab North');
     assert.equal((await api('POST', '/api/gateways/lab/remove')).status, 409, 'removal needs an unregistered gateway');
     assert.equal((await api('DELETE', '/api/gateways/LAB')).status, 204);
@@ -1279,13 +1372,21 @@ test('remote portal handles 10,000 registrations and 100 parallel SSH and HTTPS 
     assert.equal(firstPage.headers['strict-transport-security'], 'max-age=31536000');
     assert.ok(firstPage.headers['content-security-policy'].includes("form-action 'self' https://" + sessions[0].host));
     assert.equal((firstPage.body.match(/<td class="gateway-label">/g) || []).length, 50);
-    assert.match(firstPage.body, /<th>Label<\/th><th>Status<\/th><th>Hostname<\/th><th>Public IPv4<\/th><th>Public IPv6<\/th><th>Interface IP<\/th><th>Web UI<\/th><th>SSH<\/th>/);
-    assert.doesNotMatch(firstPage.body, /HTTPS fingerprint|Local tunnel ports|Gateway services/);
+    assert.match(firstPage.body, /<th>Status<\/th><th>Label<\/th><th>Hostname<\/th><th>Public IPv4<\/th><th>Public IPv6<\/th><th>Interface IP<\/th><th>Web UI<\/th><th>SSH<\/th>/);
+    assert.doesNotMatch(firstPage.body, /HTTPS fingerprint|Local tunnel ports|Gateway services|<th>(?:Enrollment|Access) tags<\/th>/);
     assert.match(firstPage.body, /Page 1 of 200/);
     // Gateways 0-99 have listening tunnel ports in this fixture; the rest are down.
-    assert.match(firstPage.body, /Manage gateway-0">Gateway 0<\/a><\/td><td><div class="badges"><span[^>]*>[^<]*<\/span><span class="badge badge-ok">Tunnel up<\/span>/);
-    assert.match(firstPage.body, /Tunnel down \d+ min/);
-    assert.match(firstPage.body, /Manage gateway-0">Gateway 0<\/a><\/td><td><div class="badges">.*?<\/div><\/td><td><span class="muted">—<\/span><\/td><td><span class="muted">—<\/span><\/td>/);
+    const gatewayRow = firstPage.body.split('<tr>').find(row => row.includes('Manage gateway-0"'));
+    assert.ok(gatewayRow);
+    const [statusCell, labelCell, hostnameCell, publicIpv4Cell] = gatewayRow.split('</td>');
+    assert.match(statusCell, /^<td class="gateway-status">/);
+    assert.equal((statusCell.match(/role="img"/g) || []).length, 2);
+    assert.match(statusCell, /aria-label="[^"]*(?:Waiting for connector|Connector online)[^"]*"/);
+    assert.match(statusCell, /aria-label="[^"]*Tunnel up[^"]*"/);
+    assert.match(firstPage.body, /aria-label="[^"]*Tunnel down \d+ min[^"]*"/);
+    assert.match(labelCell, /^<td class="gateway-label">/);
+    assert.equal(hostnameCell, '<td><span class="muted">—</span>');
+    assert.equal(publicIpv4Cell, '<td><span class="muted">—</span>');
     assert.doesNotMatch(firstPage.body, />Gateway 9999<\/a><\/td>/);
     const secondPage = await dashboard('/?page=2');
     assert.equal((secondPage.body.match(/<td class="gateway-label">/g) || []).length, 50);

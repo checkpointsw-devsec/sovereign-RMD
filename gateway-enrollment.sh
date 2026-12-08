@@ -277,7 +277,7 @@ gateway_api() {
     api_route=$1
     api_output=$2
     api_timeout=30
-    if [ "$api_route" = /lease ]; then api_timeout=10; fi
+    case "$api_route" in /lease|/automatic/access-tags) api_timeout=10 ;; esac
     shift 2
     if [ -n "$profile_ca" ]; then
         set -- --cacert "$profile_ca" "$@"
@@ -779,6 +779,22 @@ lease_status() {
     gateway_api '/lease' /dev/null --data-binary "$enrollment_json"
 }
 
+apply_bootstrap_tags() (
+    set +x
+    request_file="$run_dir/bundle-tags.json"
+    if ! printf '{"id":"%s","bundleSecret":"%s"}\n' "$profile_id" "$global_secret" > "$request_file"; then
+        printf '%s\n' 'Could not prepare the bundle access tag request. Connecting with the saved gateway registration.' >&2
+        return 0
+    fi
+    status=$(gateway_api '/automatic/access-tags' /dev/null --data-binary "@$request_file") || status=000
+    rm -f -- "$request_file" || true
+    case "$status" in
+        204|404) ;;
+        401) printf '%s\n' 'The portal rejected this bundle for access tag updates. Connecting with the saved gateway registration.' >&2 ;;
+        *) printf '%s\n' 'Could not apply bundle access tags. Connecting with the saved gateway registration.' >&2 ;;
+    esac
+)
+
 watch_lease() {
     sleep_pid=
     trap 'stop_child "$sleep_pid"; exit 0' HUP INT TERM
@@ -862,7 +878,7 @@ cleanup_enrollment() {
         rm -f -- "$ssh_control_socket"
         rmdir -- "$ssh_control_dir"
     fi
-    rm -f -- "$run_dir/request.json" "$run_dir/invite" "$run_dir/revoked" "$run_dir/lease-unavailable" \
+    rm -f -- "$run_dir/request.json" "$run_dir/bundle-tags.json" "$run_dir/invite" "$run_dir/revoked" "$run_dir/lease-unavailable" \
         "$run_dir/identity.pending" "$run_dir/identity.json" "$run_dir/public-ip.pending" "$run_dir/public-ip.fields" "$run_dir/public-ip-stop" \
         "$run_dir/refresh-invite" "$run_dir/assigned" "$run_dir/device.token"
     rmdir -- "$run_dir"
@@ -876,6 +892,11 @@ run_enrolled() (
     fi
     [ "$#" -eq 1 ] || usage
     load_profile "$1"
+    apply_bundle_tags=false
+    if [ "${GATEWAY_APPLY_BOOTSTRAP_TAGS:-}" = 1 ] && [ -n "$global_identity_mode" ] && [ -z "$profile_identity_mode" ]; then
+        apply_bundle_tags=true
+    fi
+    unset GATEWAY_APPLY_BOOTSTRAP_TAGS
     mkdir -p -- "$ssh_dir"
     run_dir=$(mktemp -d "$ssh_dir/.gateway-enroll.XXXXXXXX")
     connection_pid=
@@ -932,6 +953,10 @@ run_enrolled() (
                 continue
                 ;;
         esac
+        if "$apply_bundle_tags"; then
+            apply_bundle_tags=false
+            apply_bootstrap_tags
+        fi
         configure_invite "$invite_file"
         [ "$id" = "$profile_id" ] || fail 'The cached invitation belongs to another gateway.'
         if [ -z "$identity_pid" ]; then
