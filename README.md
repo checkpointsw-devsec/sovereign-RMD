@@ -10,7 +10,7 @@ Gateway Access is a second, independent way to reach gateways. Each gateway keep
 
 ### Gateway access and inventory
 
-- **Browser Web UI and SSH.** Open a gateway’s HTTPS interface or interactive SSH terminal through its outbound tunnel. SSH uses the gateway’s own credentials and verifies its host key.
+- **Browser Web UI and SSH.** Open a gateway’s HTTPS interface or interactive SSH terminal through its outbound tunnel. The terminal requires JavaScript, uses the gateway’s own credentials, and verifies its host key. [Open a gateway](docs/deployment/deployment-guide.md#2-find-and-open-a-gateway)
 - **Search and inventory.** Find gateways by label, ID, hostname, IP address, enrollment tag, or access tag. See hostname, public IPv4 and IPv6, interface IP, and separate connector and tunnel status indicators. Address reports show when a value is last known. [Find a gateway](#find-a-gateway)
 - **Gateway details and tags.** Administrators can edit a gateway’s label and current access tags and see the original enrollment tags under **Manage gateway → Gateway access**. The original tags record how the gateway enrolled. Current tags determine operator access.
 - **Gateway HTTPS trust.** Validate certificates through a CA, an automatically reported fingerprint, or a fingerprint verified and pinned by an administrator. [Trust a gateway HTTPS certificate](#trust-a-gateway-https-certificate)
@@ -144,14 +144,18 @@ Back up by stopping the container and copying `data/` (database, `-wal`, `-shm`,
 
 | Path | Purpose |
 | --- | --- |
-| `server.js`, `lib/` | Portal server; browser scripts in `lib/browser/` |
-| `portal.css` | Portal stylesheet |
+| `server.js`, `lib/server.js` | Portal entry point, request handling, authentication, and access checks |
+| `lib/views/` | Shared `layout.html` shell and server-rendered page views, packaged at `/app/lib/views/` |
+| `lib/browser/`, `portal.css` | Browser behavior and portal styles |
+| `index.html`, `docs/*/index.html` | Published HTML documentation |
 | `connector.sh`, `gateway-enrollment.sh`, `gateway-bootstrap.sh.in` | Gateway-side scripts, embedded in enrollment bundles |
 | `Generate-GatewayBootstrap.js`, `Import-Enrollment.js`, `Configure-Enrollment.js` | Command-line bundle generator, one-time enrollment import, and the installer's enrollment setup helper (run inside the container) |
 | `gateway-connector.service` | Example systemd unit for a manually configured gateway connector |
 | `gateways.example.json` | Reference for registry fields |
-| `docs/` | Administrator and deployment team guides |
+| `docs/`, `cron.md` | Administrator, deployment, and gateway startup guides |
 | `test/` | `npm test` (development only; not in the image) |
+
+The request handler passes authorized page data to a view in `lib/views/`. The view renders the page inside the shared layout. Edit the view source and rebuild the portal image to apply markup changes. [Inspect or rebuild the portal views](docs/admin/admin-guide.md#2-install-the-portal)
 
 ## Gateway registry fields
 
@@ -540,6 +544,8 @@ sudo systemctl daemon-reload && sudo systemctl enable --now gateway-connector.se
 - **Relay side:** set `ClientAliveInterval 20` and `ClientAliveCountMax 3` for the tunnel account so stale forwards are released. Validate sshd changes with `sshd -t`.
 - **Testing recovery:** reboot the gateway, interrupt its network and restart the relay sshd in a lab. Then check both services through the portal.
 
+For Gaia startup jobs and manual cron, see [Gateway tunnel startup](cron.md).
+
 ## Security model and hardening
 
 ### User and group access
@@ -634,7 +640,7 @@ npm ci
 npm test
 ```
 
-Run the remote cookie isolation regression in Chromium after installing the browser:
+Run the gateway cookie isolation and SSH form checks in Chromium after installing the browser.
 
 ```sh
 npx playwright install --with-deps chromium

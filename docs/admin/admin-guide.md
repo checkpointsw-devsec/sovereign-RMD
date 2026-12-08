@@ -68,6 +68,10 @@ The project contains no keys, certificates, passwords or database. Everything se
 
 The container runs as an unprivileged user with a read-only file system, no Linux capabilities and `no-new-privileges`. It restarts automatically.
 
+The runtime UI uses `lib/views/layout.html` as its shared HTML shell and the JavaScript modules in `lib/views/` to render page content. Browser scripts are in `lib/browser/`, and `portal.css` controls styling. From the installation directory, run `docker compose exec portal ls /app/lib/views` to list the view files in the running container.
+
+Edit UI files in the source checkout. For a source installation, run `docker compose up -d --build --no-deps portal` to rebuild and recreate the portal container. For a registry installation, build and publish a new image from the checkout, then upgrade to its digest. [Prebuilt image from a registry](#prebuilt-image-from-a-registry)
+
 Running the installer again upgrades the image and keeps `data/` and administrator-managed settings in `portal.env`, including `GATEWAY_ENROLLMENT_DISABLED` and `GATEWAY_REGISTRATION_CA_FILE`. To move an existing installation, stop the old portal and restore from a backup before running the installer. [Backup and restore](#backup-and-restore)
 
 For a fresh manual installation, copy `portal.env.example` to `portal.env` and edit it. Create the empty data directory with `sudo install -d -o 10001 -g 10001 -m 0700 data`, then start with `docker compose up -d --build`. Use the installer to set permissions on restored data and configuration. It opens directories and files without following symbolic links and sets permissions through validated file descriptors. The installer rejects symbolic links, hard-linked files and special files in these folders.
@@ -367,7 +371,7 @@ curl --fail -X PATCH -H "Authorization: Bearer $GATEWAY_API_TOKEN" -H 'Content-T
 curl --fail -H "Authorization: Bearer $GATEWAY_API_TOKEN" 'http://localhost:8081/api/audit?event=portal_login' # scope audit
 ```
 
-Every page under **Enrollment** (profiles, settings, the global bundle revocation, API tokens), **Users**, **Alerts**, **Audit log** and **Manage gateway** (label, remove, clean up) has a matching endpoint. See the endpoint list in the project [README](../../README.md#manage-the-portal-with-the-api). API changes appear in the **Audit log** with the token name as the user.
+The API covers enrollment profiles and settings, global bundle creation and revocation, API tokens, users, groups, alerts, audit queries, and gateway management. Use the portal UI to issue individual enrollment tokens, list or delete saved bundle files, and manage gateway certificate trust. API changes appear in the **Audit log** with the token name as the user. [Management API reference](../../README.md#manage-the-portal-with-the-api)
 
 ### Gateway status
 
@@ -412,8 +416,8 @@ Store the backup encrypted and with the same access restrictions as the live fol
 ### Upgrade
 
 1. Back up as above.
-2. Replace the program files in the project folder, keeping `data/`, `config/`, `certs/`, `portal.env` and `.env`. Configure dedicated gateway hostnames and TLS coverage before restarting a remote installation. [Remote access setup](#6-remote-access-through-a-reverse-proxy)
-3. Run `sudo python3 install-portal.py --yes`. It rebuilds the image with the latest base image (or pulls the configured prebuilt image, see below), pulls the latest proxy image, and database upgrades run automatically when the container starts.
+2. For a source installation, replace the program files with the complete release, including `lib/views/`. Keep `data/`, `config/`, `certs/`, `portal.env` and `.env`. Configure dedicated gateway hostnames and TLS coverage before restarting a remote installation. [Remote access setup](#6-remote-access-through-a-reverse-proxy)
+3. Run `sudo python3 install-portal.py --yes` to rebuild from source with the latest base image or pull the configured registry image. When you use a pinned image, pass the new release digest with `--image`. The installer pulls the latest proxy image in remote mode, and database upgrades run automatically when the portal starts. [Prebuilt image from a registry](#prebuilt-image-from-a-registry)
 4. Download the global bundle again so gateways get the latest connector scripts.
 
 On upgrade, former Viewers become Operators and keep their tags and memberships. The migration adds existing unrestricted Operators to the `legacy-operator-access` group and tags existing gateway records to preserve their access. The migration uses an available suffix if the name is already in use. Set rollout tags on future enrollments and review the migrated group to narrow access where needed.

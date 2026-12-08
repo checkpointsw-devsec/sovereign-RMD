@@ -20,6 +20,7 @@ COPY --chown=root:root server.js Configure-Enrollment.js Generate-GatewayBootstr
 COPY --chown=root:root connector.sh gateway-enrollment.sh gateway-bootstrap.sh.in ./
 COPY --chown=root:root lib/*.js ./lib/
 COPY --chown=root:root lib/browser/*.js ./lib/browser/
+COPY --chown=root:root lib/views/*.js lib/views/*.html ./lib/views/
 
 # The standalone installer retrieves these deployment templates from the prebuilt image.
 COPY --chown=root:root docker-compose.yml ./deploy/docker-compose.yml

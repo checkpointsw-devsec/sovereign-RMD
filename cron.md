@@ -30,4 +30,8 @@ If the gateway has cron and `flock`, open `crontab -e` as the tunnel account and
 
 `--once` keeps the connector running for the life of the tunnel. `flock -n` skips each scheduled launch while it’s running, so cron can restart it on the next minute after it exits. Without the lock, a new launch can replace the active connector and interrupt the tunnel.
 
-Check for **Connector online** in the portal after enabling the job and again after a reboot. If it stays offline, check `connector.log` in the enrollment directory.
+## Verify the gateway after startup
+
+After enabling the job and again after a reboot, sign in to the portal and find the gateway in **Gateways**. Check **Connector online** and **Tunnel up** in the **Status** column.
+
+If either status stays down after boot, check `connector.log` for manual cron or verify the saved command and recurrence in Gaia Scheduled Jobs. For an initial Check Point deployment failure, use the task IDs and any gateway log path printed by the deployment helper. [Gateway status and troubleshooting](docs/deployment/deployment-guide.md#8-troubleshooting)

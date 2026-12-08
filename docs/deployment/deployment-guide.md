@@ -27,8 +27,10 @@ An **Operator** can find and open a gateway when at least one tag from their acc
 | Button | What it does |
 | --- | --- |
 | **Open web UI** | Opens the gateway's web interface (for example the Gaia Portal) in a new tab. In remote mode it uses the gateway's dedicated HTTPS hostname. Sign in with the gateway's own credentials. |
-| **Open SSH** | Opens a terminal in the browser. Enter the gateway's Linux username and password. The portal checks the gateway's SSH host key automatically. |
+| **Open SSH** | Opens a browser terminal in a new tab. The portal verifies the gateway’s registered SSH host key. |
 | Label | Administrators can open **Manage gateway** to view **Enrollment tags** and edit current **Access tags** under **Gateway access**. They can also edit the label, check status and the HTTPS certificate, or unregister the gateway. Hover over the label to see the gateway ID. |
+
+Browser SSH requires JavaScript. **Connect** becomes available after the terminal loads. Enter the gateway’s Linux username and password, then select **Connect**. The status changes to **Connected** when the shell is ready.
 
 Hover over the connector and tunnel icons in the first column, **Status**, to read their labels.
 
@@ -77,7 +79,7 @@ Check the following:
    ```
 
    The script creates the gateway's own SSH key and device credential, reads its identity (for example MAC `00:1C:7F:CB:F4:60` gives a new gateway the ID `gw7fcbf460`), enrolls and opens the tunnel. Press Ctrl+C when you have checked step 3.
-3. In the portal, search for the gateway ID or host name. Check that the connector icon shows **Connector online**, then open the web UI and SSH.
+3. In the portal, search for the gateway ID or host name. Check for **Connector online** and **Tunnel up**. Open the web UI, then use **Open SSH** and confirm the terminal shows **Connected**.
 4. Keep the tunnel running permanently (see [section 5](#5-keep-the-tunnel-running)).
 5. Delete the bundle from the gateway once enrollment works:
 
@@ -203,7 +205,8 @@ When you decommission the hardware, also stop and disable the service, then remo
 | --- | --- |
 | **Open web UI** shows "Gateway HTTPS unavailable" | The connector is offline, or the gateway's HTTPS certificate changed. Ask an administrator to check **HTTPS certificate**. |
 | **Open web UI** is unavailable after an upgrade | Open a fresh link from the portal. Ask an administrator to check the gateway's HTTPS hostname assignment if the portal still reports it unavailable. |
-| SSH says "credentials, or host key rejected" | Wrong Linux username or password. If the gateway's SSH host key changed (for example after a reinstall), it must be enrolled again. |
-| SSH shows **Disconnected** right after **Connect** | You may already have 10 terminals open (the per-user limit); close some. Otherwise check that the gateway shows **Connector online**. |
+| The SSH tab opens but **Connect** stays disabled | Enable JavaScript for the portal and reload the SSH tab. If **Connect** stays disabled, ask a portal administrator to check that the terminal scripts load. |
+| SSH says **SSH connection, credentials, or host key rejected** | Check the tunnel status and the gateway’s Linux username and password. If the gateway’s SSH host key changed, for example after a reinstall, ask an administrator to verify the change and re-enroll the gateway. |
+| SSH shows **Disconnected** right after **Connect** | Close unused terminal tabs and check **Connector online** and **Tunnel up**. The default limit is 10 terminals per user. If the connection still fails, ask a portal administrator to check whether the reverse proxy allows WebSocket connections to the portal. |
 | The gateway is missing from the list | Search by ID, host name, IP address or tag. If it is still missing, ask an administrator to confirm it is registered and your account has access. |
 | The browser warns about the certificate | The portal uses a self-signed certificate until the administrators install their own. Check with them before accepting it. |

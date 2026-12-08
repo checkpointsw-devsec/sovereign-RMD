@@ -12,6 +12,8 @@
 !gateway-bootstrap.sh.in
 !lib/*.js
 !lib/browser/*.js
+!lib/views/*.js
+!lib/views/*.html
 !docker-compose.yml
 !proxy/nginx.conf
 !proxy/templates/portal.conf.template

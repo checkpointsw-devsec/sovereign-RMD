@@ -14,15 +14,19 @@ APP_FILES = ('package.json', 'package-lock.json', 'server.js', 'Configure-Enroll
              'Generate-GatewayBootstrap.js', 'Import-Enrollment.js', 'portal.css', 'connector.sh',
              'gateway-enrollment.sh', 'gateway-bootstrap.sh.in')
 DEPLOY_FILES = ('docker-compose.yml', 'proxy/nginx.conf', 'proxy/templates/portal.conf.template')
+VIEW_LAYOUT = 'lib/views/layout.html'
+VIEW_FILES = tuple(sorted({VIEW_LAYOUT} | {source.relative_to(PROJECT).as_posix()
+                                          for pattern in ('lib/views/*.js', 'lib/views/*.html')
+                                          for source in PROJECT.glob(pattern)}))
 PRIVATE_FILES = ('data/portal.sqlite3', 'data/enrollment.key', 'data/bundles/device-enroll.sh',
                  'data/tls/enrollment.key', 'config/private.pem', 'certs/portal.key', 'portal.env',
                  '.env', '.env.local', '.git/config', 'node_modules/private.js', 'device-enroll.sh',
-                 'lib/private.key', 'lib/browser/private.pem', 'lib/data/private.js',
+                 'lib/private.key', 'lib/browser/private.pem', 'lib/views/private.pem', 'lib/data/private.js', 'local-admin-notes.txt',
                  'docker-compose.override.yml', 'proxy/private.conf', 'proxy/templates/private.conf.template')
 
 
 def build_context(destination, sentinel):
-    sources = [PROJECT / name for name in (*APP_FILES, *DEPLOY_FILES, 'Dockerfile', '.dockerignore')]
+    sources = [PROJECT / name for name in (*APP_FILES, *VIEW_FILES, *DEPLOY_FILES, 'Dockerfile', '.dockerignore')]
     sources.extend(PROJECT.glob('lib/*.js'))
     sources.extend(PROJECT.glob('lib/browser/*.js'))
     for source in sources:
@@ -58,7 +62,7 @@ def verify_images(archive, images, sentinel):
                             raise AssertionError(f'Private build sentinel found in {image} at {member.name}')
                         if expected is not None and contents != expected:
                             raise AssertionError(f'Deployment file differs from source in {image} at {member.name}')
-            expected_paths = {f'{app_prefix}/{name}' for name in (*APP_FILES, 'lib/server.js', 'lib/browser/terminal.js')}
+            expected_paths = {f'{app_prefix}/{name}' for name in (*APP_FILES, *VIEW_FILES, 'lib/server.js', 'lib/browser/terminal.js')}
             missing = (expected_paths | expected_deployment.keys()) - paths
             if missing:
                 raise AssertionError(f'Expected files missing from {image}: {sorted(missing)}')

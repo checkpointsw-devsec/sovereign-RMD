@@ -36,7 +36,7 @@ async function waitForPortal(port, publicHost, child) {
     throw new Error('The test portal did not start.');
 }
 
-test('remote gateway cookies remain readable to their own UI and isolated in Chromium', {
+test('remote gateway cookies stay isolated and the SSH form waits for JavaScript in Chromium', {
     skip: process.env.GATEWAY_BROWSER_TESTS !== 'true', timeout: 30000
 }, async t => {
     const { chromium } = require('playwright');
@@ -154,4 +154,18 @@ test('remote gateway cookies remain readable to their own UI and isolated in Chr
         });
         assert.deepEqual(result, { status: 200, cookies: ['XSRF-TOKEN=csrf-' + name, 'uiHint=' + name] });
     }
+
+    const sshUrl = 'https://' + publicHost + '/ssh?id=gateway-one';
+    const terminal = await context.newPage();
+    assert.equal((await terminal.goto(sshUrl)).status(), 200);
+    await terminal.locator('#ssh-connect:enabled').waitFor();
+
+    const noScripts = await browser.newContext({
+        ignoreHTTPSErrors: true, javaScriptEnabled: false, storageState: await context.storageState()
+    });
+    const fallback = await noScripts.newPage();
+    assert.equal((await fallback.goto(sshUrl)).status(), 200);
+    assert.equal(await fallback.locator('#ssh').getAttribute('method'), 'post');
+    assert.equal(await fallback.locator('#ssh-connect').isDisabled(), true);
+    await noScripts.close();
 });
